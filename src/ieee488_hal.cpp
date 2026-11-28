@@ -81,3 +81,7 @@ bool hal_init(void) {
 }
 
 #endif  // ATmega4809
+
+#ifdef teensy41
+#error "Teensy 4.1 is not supported yet"
+#endif // teensy41

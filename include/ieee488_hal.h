@@ -80,4 +80,10 @@ bool hal_init(void);
 
 #endif // ATmega4809
 
+#ifdef teensy41
+
+#include "ieee488_hal_teensy41.h"
+
+#endif // teensy41
+
 #endif // IEEE488_HAL_H
