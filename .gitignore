@@ -13,4 +13,5 @@ hw/sn74lvc8t245.pdf
 hw/sn75160b.pdf
 hw/sn75161b.pdf
 hw/txs0108e.pdf
+hw/IMXRT1060CEC.pdf
 tests/visatest/bla*.py
