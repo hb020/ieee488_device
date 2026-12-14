@@ -179,7 +179,7 @@ const char* endchars(void) {
  */
 int get_uint32_varvalues(uint32_t* values, size_t num_values, const char* allowed_separators) {
     const char* ptr = in_buffer;
-    int values_found = 0;
+    size_t values_found = 0;
     if (!values) return 0;
     // Skip the first word
     char* endptr;
@@ -239,7 +239,7 @@ int get_uint32_varvalues(uint32_t* values, size_t num_values) {
  */
 int get_int16_varvalues(int16_t* values, size_t num_values, const char* allowed_separators) {
     const char* ptr = in_buffer;
-    int values_found = 0;
+    size_t values_found = 0;
     if (!values) return 0;
     // Skip the first word
     char* endptr;

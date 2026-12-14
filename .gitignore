@@ -9,6 +9,7 @@ ieee488_device.code-workspace
 __pycache__
 .venv
 hw/.kicad-push
+hw/.history/
 hw/sn74lvc8t245.pdf
 hw/sn75160b.pdf
 hw/sn75161b.pdf
