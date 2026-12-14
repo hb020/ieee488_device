@@ -18,6 +18,7 @@ This is the main use case. It supports:
 - live address change, including secondary addresses
 - EOI/EOS configuration and live change between EOI/EOS modes
 - T1 and T3 configuration
+- deterministic binary byte sink/source for raw VXI-11.2 transfer tests
 - TODO: Maybe also ppol, but VXI-11 and ppoll do not go well together, so that is for later
 
 And after slight modification (that means: deactivation  of the test device code), you could use this code to create:
@@ -115,6 +116,25 @@ python3 tests/visatest -a 5,1 -T 20 21 22 \
   --protocol-gpib GPIB0::INTFC --protocol-console 'ASRL3::INSTR'
 ```
 
+For raw VXI-11.2 conformance checks, use `--gateway-p0` with an isolated
+gateway bus and the test device. This mode uses direct ONC/RPC and does not
+depend on VISA to encode protocol fields:
+
+```sh
+python3 tests/visatest 192.0.2.10 --type gateway -a 5 --gateway-p0 \
+  --gateway-pass-control-address 21
+```
+
+The checks issue interface-link commands including REN changes, address
+changes, IFC and (when `--gateway-pass-control-address` is supplied) Pass
+Control. They also send fixture-specific `RAW?`/`RAWRD?` binary test messages.
+Replace address `21` with the address of an independently controlled peer.
+Pass Control is tested last and can leave the gateway without control; the
+external controller must restore the bus before reuse. Without this option,
+the suite reports that complete P0 checks were not run. Do not use this mode
+on a production bus. Bus-level signal effects still need a GPIB analyzer;
+LAN RPC replies alone do not prove the physical TCT/IFC/ATN/EOI behavior.
+
 ## Status
 
 The device is pretty feature complete, works well behind on multiple controllers, and has a rather complete test suite. I will however need to move to faster device hardware if I want to be able to use it when there are other devices on the bus.
@@ -133,6 +153,8 @@ Working:
 - control over bus timing (T1 and T3)
 - serial interface for debugging and configuration
 
+- available for ATmega4809 and Teensy 4.1
+
 Not compliant:
 
 - timing on an ATmega4809.
@@ -141,6 +163,7 @@ Not compliant:
   - When other devices are on the bus, things break: others will have finished the handshake before I can even start it. Hence: I'm missing commands.
   - A faster CPU, or elaborated CCL, is required.
   - Interrupt handling on DAV (fetching commands) might be a possible protection against missing commands, but it is unlikely to succeed, since I'd need below 1 µs handling.
+- timing on teensy to be measured still, but alone on the bus it works.
 
 ### TODO
 
@@ -152,6 +175,8 @@ Not compliant:
   - `*IST?` Individual Status Query?
   - `*PRE` Parallel Poll Register Enable Command
   - `*PRE?` Parallel Poll Register Enable Query
+- complete [VXI-11.2 compliance](/docs/VXI-11_GATEWAY_TRACEABILITY.md)
+- streamline documentation
 
 # More about the IEEE-488.1 (GPIB) device
 

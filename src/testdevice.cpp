@@ -531,6 +531,60 @@ static uint8_t longrd_tx(void) {
     }
 }
 
+static uint32_t rawwr_count = 0;
+static uint32_t rawwr_hash = 2166136261UL;
+static uint32_t rawrd_len = 0;
+static uint32_t rawrd_index = 0;
+static bool rawrd_active = false;
+
+/* `RAW? {binary bytes}`; enter binary mode at the command's separating space. */
+static scpi_in_state_t rawwr_handler(uint8_t byte, bool end) {
+    if (scpi_in_state == SCPI_RECEIVING_COMMAND) {
+        rawwr_count = 0;
+        rawwr_hash = 2166136261UL;
+        (void)byte;
+        (void)end;
+        return SCPI_STREAM;
+    }
+
+    rawwr_count++;
+    rawwr_hash = (rawwr_hash ^ byte) * 16777619UL;
+    if (end) {
+        restart_out();
+        sprintf(out_buffer, "%lu,%08lX%s", (unsigned long)rawwr_count, (unsigned long)rawwr_hash, endchars());
+    }
+    return SCPI_STREAM;
+}
+
+/* `RAWRD? {length}`; emits a deterministic binary sequence and then the usual terminator. */
+static scpi_in_state_t rawrd_handler(uint8_t byte, bool end) {
+    (void)byte;
+    if (!end) return SCPI_FINISHING_COMMAND;
+
+    uint32_t value;
+    if (get_uint32_varvalues(&value, 1) != 1) {
+        scpi_error_state = SCPI_SYNTAX;
+        return SCPI_FLUSH;
+    }
+    rawrd_len = value;
+    rawrd_index = 0;
+    rawrd_active = true;
+    restart_out();
+    scpi_out_from_buffer = false;
+    return SCPI_FLUSH;
+}
+
+static uint8_t rawrd_tx(void) {
+    if (rawrd_len == 0) {
+        rawrd_active = false;
+        restart_out();
+        strcpy(out_buffer, endchars());
+        return 0;
+    }
+    rawrd_len--;
+    return (uint8_t)(rawrd_index++ * 37U + 11U);
+}
+
 /* `SLOWWR {MSECS}` */
 static scpi_in_state_t slowwr_handler(uint8_t byte, bool end) {
     // This is the SLOWWR command handler.
@@ -783,6 +837,8 @@ static scpi_command scpi_commands[] = {
     {"*CLS", cls_handler},
     {"LONGWR?", longwr_handler},
     {"LONGRD?", longrd_handler},
+    {"RAW?", rawwr_handler},
+    {"RAWRD?", rawrd_handler},
     {"SLOWWR", slowwr_handler},
     {"SLOWRD", slowrd_handler},
     {"DELAYRD", delayrd_handler},
@@ -930,7 +986,7 @@ bool device_tx(uint8_t* byte, bool* end) {
     if (!scpi_out_from_buffer) {
         // If we are not sending from the buffer, we stream There is only 1 streamer, so that is simple
         // This function may tell us to use the buffer instead.
-        *byte = longrd_tx();
+        *byte = rawrd_active ? rawrd_tx() : longrd_tx();
         *end = false;  // We are not at the end of the message yet, as long as we are streaming
     }
     if (scpi_out_from_buffer) {

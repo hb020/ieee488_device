@@ -166,6 +166,22 @@ def main():
         help="VISA serial resource for the REN lockout test; the firmware console must be in verbose mode.",
     )
     parser.add_argument(
+        "--gateway-p0",
+        action="store_true",
+        help="Run raw VXI-11.2 P0 RPC checks; requires an isolated test-device bus and may change bus address, REN, ATN and IFC.",
+    )
+    parser.add_argument(
+        "--gateway-interface",
+        default="gpib0",
+        help="VXI-11.2 interface-link device string used with --gateway-p0 (default: gpib0).",
+    )
+    parser.add_argument(
+        "--gateway-pass-control-address",
+        type=int,
+        choices=range(0, 31),
+        help="Peer controller address for the final Pass Control request; restore control outside the suite before reuse.",
+    )
+    parser.add_argument(
         "-L",
         "--log-level",
         type=str.upper,
@@ -201,6 +217,22 @@ def main():
         # This is the same as pyvisa-info()
         pyvisa.util.get_debug_info(True)
         sys.exit(0)
+    if args.gateway_p0:
+        if args.type != "gateway":
+            parser.error("--gateway-p0 requires --type gateway")
+        gateway_addresses = visadevice_base.validate_instrument_addresses(args.addresses, "gateway")
+        if gateway_addresses is None:
+            parser.error(f"Invalid instrument addresses: {args.addresses}")
+        from gateway_p0 import run_gateway_p0
+
+        logging.getLogger("gateway_p0").setLevel(getattr(logging, args.log_level.upper(), logging.INFO))
+        success = run_gateway_p0(
+            args.device_ip,
+            args.gateway_interface,
+            gateway_addresses,
+            args.gateway_pass_control_address,
+        )
+        sys.exit(0 if success else 1)
 
     # set log levels
     log_level = getattr(logging, args.log_level.upper(), logging.INFO)
