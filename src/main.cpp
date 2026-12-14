@@ -561,6 +561,10 @@ void setup() {
     digitalWrite(LED_G, LOW);
     digitalWrite(LED_B, HIGH);
 #endif
+#ifdef teensy41
+    pinMode(LED_BUILTIN, OUTPUT);
+    digitalWrite(LED_BUILTIN, HIGH);
+#endif
     Serial.begin(115200);
     Serial.println("IEEE-488 Device");
     load_config(true);

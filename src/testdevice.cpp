@@ -1053,6 +1053,9 @@ void addressed_changed(bool addressed) {
 #ifdef ATmega4809
     digitalWrite(LED_B, addressed ? LOW : HIGH);
 #endif
+#ifdef teensy41
+    digitalWrite(LED_BUILTIN, addressed ? LOW : HIGH);
+#endif
     if (debug_level > 1) {
         Serial.print(addressed ? "Addressed" : "Unaddressed");
         Serial.println();
