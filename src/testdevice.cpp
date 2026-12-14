@@ -1029,7 +1029,8 @@ uint8_t status_byte(void) {
  * @param lockout True if the device is now in lockout state, false otherwise.
  */
 void remote_changed(bool remote, bool lockout) {
-    (void)lockout;
+#ifdef ATmega4809
+    (void)lockout;  // suppress unused variable warning for lockout on ATmega4809
     if (remote) {
         digitalWrite(LED_R, LOW);
         digitalWrite(LED_G, HIGH);
@@ -1037,6 +1038,7 @@ void remote_changed(bool remote, bool lockout) {
         digitalWrite(LED_G, LOW);
         digitalWrite(LED_R, HIGH);
     }
+#endif
     if (debug_level > 1) {
         Serial.print(remote ? "Remote" : "Local");
         Serial.print(lockout ? " lockout" : "");
@@ -1048,7 +1050,9 @@ void remote_changed(bool remote, bool lockout) {
  * @param addressed True if the device is now addressed, false otherwise.
  */
 void addressed_changed(bool addressed) {
+#ifdef ATmega4809
     digitalWrite(LED_B, addressed ? LOW : HIGH);
+#endif
     if (debug_level > 1) {
         Serial.print(addressed ? "Addressed" : "Unaddressed");
         Serial.println();

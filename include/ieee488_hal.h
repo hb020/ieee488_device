@@ -51,8 +51,12 @@ extern "C" {
 // REN_RELEASE()
 // EOI_RELEASE()
 
-// READ_DIO() // read the DIO lines, return a byte with bit 0 = DIO1, bit 1 = DIO2, ..., bit 7 = DIO8
-// DRIVE_DIO(value, enable) // drive the DIO lines with the given value (bit 0 = DIO1, bit 1 = DIO2, ..., bit 7 = DIO8) if enable is true, otherwise release the lines
+// READ_DIO() // read the active-low DIO lines (LOW = 1), return a byte with bit 0 = DIO1, bit 1 = DIO2, ..., bit 7 = DIO8
+// DRIVE_DIO(value, enable) // drive the active-low DIO lines (LOW = 1) with the given value (bit 0 = DIO1, bit 1 = DIO2, ..., bit 7 = DIO8) if enable is true, otherwise release the lines
+// hal_receive_dio() // release source DIO and select receive direction
+// hal_talk_dio() // select transmit direction with no valid byte on DIO yet
+// hal_parallel_poll_dio(mask) // select transmit direction and sink only the selected DIO bit (or none for zero)
+// For direction changes the caller releases the handshake GPIOs first, with interrupts excluded.
 
 // TIME_US()  // Return the time in microseconds since startup. This is used for timing constraints in the IEEE 488.1-1987 standard.
 // TIME_MS()  // Return the time in milliseconds since startup. This is used for timing constraints in the IEEE 488.1-1987 standard.
@@ -69,6 +73,9 @@ void hal_control_DAV_interrupt(bool enable);
  * @return true if initialization was successful, false otherwise.
  */
 bool hal_init(void);
+
+/** @brief Enable ATN and EOI edge interrupts after the protocol state is initialized. */
+void hal_enable_bus_interrupts(void);
 
 #ifdef __cplusplus
 }

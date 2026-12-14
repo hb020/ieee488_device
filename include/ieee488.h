@@ -225,7 +225,7 @@ typedef struct ieee488_device {
     uint8_t tx_byte;                                          // the byte loaded for transmission.
     uint32_t handshake_deadline;                               // the time by which the current handshake operation must complete, in microseconds.
     uint32_t state_since;                                     // the time since the last state change, in microseconds.
-    volatile uint8_t last_atn, last_eoi, last_ren;  // the last states of the interface signals.
+    volatile uint8_t last_atn, last_idy, last_ren;  // the last states of the interface messages.
     bool last_addressed;                                      // true if the device was last addressed, false otherwise.
     volatile uint8_t restart_loop;                            // true if the main loop should be restarted, false otherwise.
 } ieee488_device_t;
@@ -292,12 +292,11 @@ bool ieee488_is_listener(void);
  */
 bool ieee488_is_remote(void);
 
-/** @brief Handle an ATN interrupt.
+/** @brief Handle an ATN or EOI edge interrupt.
  *
- * This interrupt handler should be called when ATN changes state.
- * It is expected to be called from an interrupt context and must complete quickly to meet the timing requirements of the IEEE 488.1 standard.
+ * Call with bus-edge interrupts excluded. Ordinary EOI changes with ATN false do not change the bus role.
  */
-extern inline void ieee488_handle_atn_interrupt(void);
+void ieee488_handle_atn_interrupt(void);
 
 #ifdef __cplusplus
 }

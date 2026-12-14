@@ -107,6 +107,16 @@ extern "C" {
 #define DRIVE_DIO(value, enable) { if (enable) { PORTD.OUT = ~value; PORTD.DIRSET = 0xFF; } else { PORTD.DIRCLR = 0xFF; } }
 #endif
 
+// No direction-control transceiver: leave DIO inputs until a byte is ready.
+static inline void hal_receive_dio(void) { DRIVE_DIO(0, false); }
+static inline void hal_talk_dio(void) { DRIVE_DIO(0, false); }
+
+static inline void hal_parallel_poll_dio(uint8_t mask) {
+    PORTD.DIRCLR = 0xFF;
+    PORTD.OUTCLR = mask;
+    PORTD.DIRSET = mask;
+}
+
 #define TIME_US() (micros())
 #define TIME_MS() (millis())
 

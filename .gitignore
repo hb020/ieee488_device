@@ -9,3 +9,8 @@ ieee488_device.code-workspace
 __pycache__
 .venv
 hw/.kicad-push
+hw/sn74lvc8t245.pdf
+hw/sn75160b.pdf
+hw/sn75161b.pdf
+hw/txs0108e.pdf
+tests/visatest/bla*.py

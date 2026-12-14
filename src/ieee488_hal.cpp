@@ -5,22 +5,16 @@
 
 // See "ieee488_hal_ATmega4809.h" for the HAL interface definition.
 
-// Interrupt handler for ATN (PC6) and maybe also DAV (PC1)
-// Naked interrupt is NOT possible, because I need regular CPU registers inside the handler.
+static const uint8_t bus_edge_mask = (1 << 6) | (1 << 0); // ATN (PC6), EOI (PC0)
 
 ISR(PORTC_PORT_vect) {
-#ifndef DAV_INTR_HANDLER
-  ieee488_handle_atn_interrupt(); // Call the handler for ATN interrupt
-  VPORTC.INTFLAGS |= (1 << 6); // Clear the interrupt flag for ATN
-#else
-  if (PORTC.INTFLAGS & (1 << 6)) { // ATN interrupt
-    ieee488_handle_atn_interrupt(); // Call the handler for ATN interrupt
-    VPORTC.INTFLAGS |= (1 << 6); // Clear the interrupt flag for ATN
+  const uint8_t edges = VPORTC.INTFLAGS & bus_edge_mask;
+  if (edges) {
+    VPORTC.INTFLAGS = edges;
+    ieee488_handle_atn_interrupt();
   }
-  if (PORTC.INTFLAGS & (1 << 1)) { // DAV interrupt
-    // Handle DAV interrupt
-    VPORTC.INTFLAGS |= (1 << 1); // Clear the interrupt flag for DAV
-  }
+#ifdef DAV_INTR_HANDLER
+  VPORTC.INTFLAGS = (1 << 1);
 #endif
 }
 
@@ -69,19 +63,53 @@ bool hal_init(void) {
   VPORTC.DIR = 0b00000000; // Set all control lines to input
 #endif
 
-  PORTC.PIN6CTRL |= PORT_ISC_BOTHEDGES_gc; // Enable interrupt on both edges for ATN (PC6)
-#ifdef DAV_INTR_HANDLER  
-  hal_control_DAV_interrupt(true); // Enable interrupt on DAV (PC1)
-#endif
-  CPUINT.LVL1VEC = PORTC_PORT_vect_num; // Set the interrupt vector for PORTC to the handler
-  SREG |= (1 << SREG_I); // Enable global interrupts
-
   return true;
+}
 
+void hal_enable_bus_interrupts(void) {
+  VPORTC.INTFLAGS = bus_edge_mask;
+  PORTC.PIN6CTRL |= PORT_ISC_BOTHEDGES_gc;
+  PORTC.PIN0CTRL |= PORT_ISC_BOTHEDGES_gc;
+#ifdef DAV_INTR_HANDLER
+  hal_control_DAV_interrupt(true);
+#endif
+  CPUINT.LVL1VEC = PORTC_PORT_vect_num;
 }
 
 #endif  // ATmega4809
 
 #ifdef teensy41
-#error "Teensy 4.1 is not supported yet"
+bool hal_init(void) {
+  digitalWriteFast(DIO_NOE_PIN, HIGH);
+  digitalWriteFast(CTRL_OE_PIN, LOW);
+  pinMode(DIO_NOE_PIN, OUTPUT);
+  pinMode(CTRL_OE_PIN, OUTPUT);
+
+  // Startup state:
+  // - all DIO lines released (input)
+  // - all control lines released (input)
+  const uint8_t bus_pins[] = {
+      DIO8_PIN, DIO7_PIN, DIO6_PIN, DIO5_PIN, DIO4_PIN, DIO3_PIN, DIO2_PIN, DIO1_PIN,
+      NDAC_PIN, IFC_PIN, REN_PIN, ATN_PIN, SRQ_PIN, EOI_PIN, DAV_PIN, NRFD_PIN};
+  for (uint8_t pin : bus_pins)
+    pinMode(pin, INPUT);
+  // The TXS pull-ups release these channels when the MCU stops sinking them.
+  GPIO6_DR_CLEAR = NDAC_BITMASK | SRQ_BITMASK | EOI_BITMASK | DAV_BITMASK | NRFD_BITMASK;
+
+  SET_TE(false);
+  SET_DC(true);
+  SET_SC(false);
+  pinMode(SN7516X_TE_PIN, OUTPUT);
+  pinMode(SN7516X_DC_PIN, OUTPUT);
+  pinMode(SN7516X_SC_PIN, OUTPUT);
+
+  digitalWriteFast(DIO_NOE_PIN, LOW);
+  digitalWriteFast(CTRL_OE_PIN, HIGH);
+  return true;
+}
+
+void hal_enable_bus_interrupts(void) {
+  attachInterrupt(ATN_PIN, ieee488_handle_atn_interrupt, CHANGE);
+  attachInterrupt(EOI_PIN, ieee488_handle_atn_interrupt, CHANGE);
+}
 #endif // teensy41

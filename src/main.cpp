@@ -132,8 +132,8 @@ static void command_seen(uint8_t command, bool before) {
     // Serial.print(ieee488_device.last_atn ? "1" : "0");
     // Serial.print(" LastDAV: ");
     // Serial.print(ieee488_device.last_dav ? "1" : "0");
-    // Serial.print(" LastEOI: ");
-    // Serial.print(ieee488_device.last_eoi ? "1" : "0");
+    // Serial.print(" LastIDY: ");
+    // Serial.print(ieee488_device.last_idy ? "1" : "0");
     Serial.println();
 }
 
@@ -553,12 +553,14 @@ void start_device(void) {
 }
 
 void setup() {
+#ifdef ATmega4809
     pinMode(LED_R, OUTPUT);
     pinMode(LED_G, OUTPUT);
     pinMode(LED_B, OUTPUT);
     digitalWrite(LED_R, HIGH);
     digitalWrite(LED_G, LOW);
     digitalWrite(LED_B, HIGH);
+#endif
     Serial.begin(115200);
     Serial.println("IEEE-488 Device");
     load_config(true);

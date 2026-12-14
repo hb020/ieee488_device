@@ -18,6 +18,30 @@
 | §3 | delegated to HAL/transceiver hardware |
 | §5.7 | all command bytes are accepted by AH; irrelevant commands are ignored |
 
+## Device bus roles
+
+The inline role transitions in [`src/ieee488.c`](../src/ieee488.c) select
+receive (TE low), talk or serial-poll source (TE high), or parallel-poll
+response (TE high without a DAV handshake). ATN and EOI edge interrupts
+handle poll entry and exit, including when ATN stays asserted (§2.9).
+TE here means hardware talk-enable, not the extended-talker interface function.
+
+On the Teensy, the HAL sets DC high and SC low before enabling the level
+shifters, keeping ATN, REN and IFC as bus inputs and SRQ as a bus output
+(SN75162B function table). The Teensy target does not configure status LEDs.
+For parallel poll, set JP1 to PE low so unasserted
+DIO lines are passive (§3.3.1). Verify the DIO level shifter's active-low OE
+is held high at hardware reset. Neither the edge interrupts nor a successful
+build establish timing compliance: measure t2 and t5 at the bus connector
+(§3.8, Table 39).
+
+Run the host role-transition tests with:
+
+```sh
+cc -std=c11 -Itests/role_mock -Iinclude src/ieee488.c tests/test_roles.c -o /tmp/ieee488-test-roles
+/tmp/ieee488-test-roles
+```
+
 ## Command table
 
 | Code | Message | Scope/action |
