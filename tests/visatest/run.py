@@ -33,6 +33,7 @@ from visadevice_lock import visadevice_lock
 from visadevice_trigger import visadevice_trigger
 from visadevice_remotelocal import visadevice_remotelocal
 from visadevice_attributes import visadevice_attributes
+from visadevice_protocol import visadevice_protocol
 import logging
 import argparse
 import sys
@@ -73,6 +74,7 @@ def main():
         visadevice_lock,
         visadevice_trigger,
         visadevice_remotelocal,
+        visadevice_protocol,
         # visadevice_attributes, # not included in the tests
     ]
     # the file names. Not much logging in their name, but anyway.
@@ -86,6 +88,7 @@ def main():
         "visadevice_lock",
         "visadevice_trigger",
         "visadevice_remotelocal",
+        "visadevice_protocol",
         "visadevice_attributes", # included in the logs
     ]
     # the array of testers, indexed by test number. The first tester is the base tests, the second is the SRQ tests.
@@ -151,6 +154,16 @@ def main():
         "--auto-chunk-size",
         action="store_true",
         help="Enable automatic chunk size correction, needed with some gateways for the long reads/writes.",
+    )
+    parser.add_argument(
+        "--protocol-gpib",
+        metavar="GPIB0::INTFC",
+        help="Opt in to raw protocol tests on a dedicated local GPIB bus (uses IFC and changes REN).",
+    )
+    parser.add_argument(
+        "--protocol-console",
+        metavar="ASRL_RESOURCE",
+        help="VISA serial resource for the REN lockout test; the firmware console must be in verbose mode.",
     )
     parser.add_argument(
         "-L",
@@ -235,6 +248,8 @@ def main():
         sys.exit(0)
 
     options["auto_chunk_size"] = args.auto_chunk_size
+    options["protocol_gpib"] = args.protocol_gpib
+    options["protocol_console"] = args.protocol_console
 
     addresses = args.addresses
 

@@ -121,6 +121,94 @@ static void test_listener_role(void) {
     assert(!(output_lines & LINE(NRFD)) && (output_lines & LINE(NDAC)));
 }
 
+static void test_remote_local_lockout(void) {
+    edge(LINE(ATN) | LINE(REN));
+    send_command(IEEE488_LAD(5));
+    send_command(IEEE488_CMD_LLO);
+    assert(ieee488_device.rl == IEEE488_RL_RWLS);
+
+    input_lines &= ~LINE(REN);
+    ieee488_poll();
+    assert(ieee488_device.rl == IEEE488_RL_LOCS);
+
+    input_lines |= LINE(REN);
+    ieee488_poll();
+    assert(ieee488_device.rl == IEEE488_RL_LOCS);
+    send_command(IEEE488_CMD_LLO);
+    assert(ieee488_device.rl == IEEE488_RL_LWLS);
+    input_lines &= ~LINE(REN);
+    ieee488_poll();
+    assert(ieee488_device.rl == IEEE488_RL_LOCS);
+
+    input_lines |= LINE(REN);
+    send_command(IEEE488_LAD(5));
+    assert(ieee488_device.rl == IEEE488_RL_REMS);
+}
+
+static bool read_serial_poll_rqs(void) {
+    ieee488_poll();
+    ieee488_poll();
+    assert(output_lines & LINE(DAV));
+    bool rqs = (output_data & 0x40u) != 0;
+    input_lines = 0;
+    ieee488_poll();
+    assert(!(output_lines & LINE(DAV)));
+    input_lines = LINE(NDAC);
+    ieee488_poll();
+    return rqs;
+}
+
+static void test_serial_poll_service_request(void) {
+    edge(LINE(ATN));
+    send_command(IEEE488_TAD(5));
+    edge(0);
+    cb.tx_next = send_byte_with_atn_edge;
+    ieee488_poll();
+    cb.tx_next = NULL;
+
+    ieee488_request_service(true);
+    ieee488_poll();
+    assert(output_lines & LINE(SRQ));
+    edge(LINE(ATN));
+    send_command(IEEE488_CMD_SPE);
+    send_command(IEEE488_TAD(5));
+    edge(LINE(NDAC));
+    assert(read_serial_poll_rqs());
+    assert(!(output_lines & LINE(SRQ)));
+    ieee488_request_service(false);
+    assert(read_serial_poll_rqs());
+
+    edge(LINE(ATN));
+    edge(LINE(NDAC));
+    assert(!read_serial_poll_rqs());
+    ieee488_request_service(true);
+    assert(!read_serial_poll_rqs());
+    assert(!(output_lines & LINE(SRQ)));
+
+    edge(LINE(ATN));
+    send_command(IEEE488_CMD_SPD);
+    assert(output_lines & LINE(SRQ));
+    edge(LINE(NDAC));
+    ieee488_poll();
+    assert(te && output_data == 0xA5);
+}
+
+static void test_extended_talker_other_secondary_address(void) {
+    cfg.extended_address = true;
+    cfg.secondary_address = 1;
+    edge(LINE(ATN));
+    send_command(IEEE488_TAD(5));
+    send_command(IEEE488_SAD(1));
+    edge(0);
+    assert(te && ieee488_is_talker());
+
+    edge(LINE(ATN));
+    send_command(IEEE488_TAD(5));
+    send_command(IEEE488_SAD(2));
+    edge(0);
+    assert(!te && !ieee488_is_talker());
+}
+
 int main(void) {
     ieee488_init();
     test_talk_turnaround();
@@ -130,5 +218,14 @@ int main(void) {
     input_lines = 0;
     ieee488_reset(false);
     test_listener_role();
+    input_lines = 0;
+    ieee488_reset(false);
+    test_remote_local_lockout();
+    input_lines = 0;
+    ieee488_reset(false);
+    test_serial_poll_service_request();
+    input_lines = 0;
+    ieee488_reset(false);
+    test_extended_talker_other_secondary_address();
     return 0;
 }

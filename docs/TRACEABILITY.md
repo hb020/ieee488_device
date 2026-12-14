@@ -6,10 +6,10 @@
 | §2.1 functional partition | callbacks separate device functions from interface functions |
 | §2.3 SH | `source()`, states `SIDS/SDYS/STRS/SWNS`; DAV/DIO/EOI generation |
 | §2.4 AH | `acceptor()`, states `AIDS/ACRS/ACDS`; NRFD/NDAC interlock |
-| §2.5 T/TE | primary/secondary addressing, TIDS/TADS/TACS/SPAS, SPE/SPD, serial-poll status byte |
+| §2.5 T/TE | primary/secondary addressing (including untalk on a nonmatching secondary address after MTA), TIDS/TADS/TACS/SPAS, SPE/SPD, serial-poll status byte |
 | §2.6 L/LE | primary/secondary addressing, LIDS/LADS/LACS, receive callback |
-| §2.7 SR | NPRS/SQRS/APRS, SRQ and RQS bit behavior |
-| §2.8 RL | LOCS/LWLS/REMS/RWLS, REN, MLA, GTL, LLO, local `rtl` API |
+| §2.7 SR | NPRS/SQRS/APRS, SRQ, and constant RQS throughout SPAS |
+| §2.8 RL | LOCS/LWLS/REMS/RWLS, GTL, LLO, local `rtl` API; listen addressing with REN asserted enters remote, and REN false clears remote and lockout |
 | §2.9 PP | PPC/PPE/PPD/PPU configuration and ATN+EOI (`IDY`) response on assigned DIO line |
 | §2.10 DC | DCL and addressed SDC callbacks |
 | §2.11 DT | addressed GET callback |
@@ -35,7 +35,7 @@ is held high at hardware reset. Neither the edge interrupts nor a successful
 build establish timing compliance: measure t2 and t5 at the bus connector
 (§3.8, Table 39).
 
-Run the host role-transition tests with:
+Run the host role-transition and protocol regression tests with:
 
 ```sh
 cc -std=c11 -Itests/role_mock -Iinclude src/ieee488.c tests/test_roles.c -o /tmp/ieee488-test-roles

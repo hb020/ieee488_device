@@ -45,6 +45,18 @@ static inline void enter_parallel_poll_role(void) {
     ieee488_device.sh = IEEE488_SH_SIDS;
 }
 
+/* During SPAS only SQRS can change state, so repeated status bytes keep the same RQS. */
+static inline void update_service_request(void) {
+    if (ieee488_device.talker == IEEE488_T_SPAS) {
+        if (ieee488_device.sr == IEEE488_SR_SQRS)
+            ieee488_device.sr = IEEE488_SR_APRS;
+    } else if (!ieee488_device.service_pending) {
+        ieee488_device.sr = IEEE488_SR_NPRS;
+    } else if (ieee488_device.sr == IEEE488_SR_NPRS) {
+        ieee488_device.sr = IEEE488_SR_SQRS;
+    }
+}
+
 /* ATN changes affect T/L and SH/AH (t2); IDY can end on either bus edge (t5). */
 static inline void update_bus_role(bool refresh_poll) {
     const bool atn = ATN_IS_ASSERTED();
@@ -77,6 +89,7 @@ static inline void update_bus_role(bool refresh_poll) {
     else
         enter_receive_role(!idy && (atn || ieee488_is_listener()));
 
+    if (atn_changed) update_service_request();
     ieee488_device.last_atn = atn;
     ieee488_device.last_idy = idy;
     ieee488_device.restart_loop = true;
@@ -173,7 +186,7 @@ static void decode_command(uint8_t b) {
     if (ieee488_device.restart_loop) return;
     if (ieee488_device.cb->command_seen) ieee488_device.cb->command_seen(b, true);
     bool addressed = (ieee488_device.listener == IEEE488_L_LADS);
-    bool was_listener_addressed = (ieee488_device.listener == IEEE488_L_LADS || ieee488_device.listener == IEEE488_L_LACS);
+    bool listen_address = false;
 
     /* If PPC was seen for this addressed device, next SCG byte is PPE/PPD context,
        not extended secondary addressing. */
@@ -189,18 +202,11 @@ static void decode_command(uint8_t b) {
                 ieee488_device.talk_primary_addressed = true;
             else if (pcg(b))
                 ieee488_device.talk_primary_addressed = false;
-            if (!pp_followup && ieee488_device.talk_primary_addressed && msa(b))
-                ieee488_device.talker = IEEE488_T_TADS;
+            if (!pp_followup && ieee488_device.talk_primary_addressed && !pcg(b))
+                ieee488_device.talker = msa(b) ? IEEE488_T_TADS : IEEE488_T_TIDS;
         }
         if (b == IEEE488_CMD_SPE) ieee488_device.serial_poll_mode = true;
-        if (b == IEEE488_CMD_SPD) {
-            ieee488_device.serial_poll_mode = false;
-            ieee488_device.talker = IEEE488_T_TIDS;
-            ieee488_device.talk_primary_addressed = false;
-            /* SR2.7.3.4: leaving serial poll clears any latched service request state. */
-            ieee488_device.sr = IEEE488_SR_NPRS;
-            ieee488_device.service_pending = false;
-        }
+        if (b == IEEE488_CMD_SPD) ieee488_device.serial_poll_mode = false;
         if (ieee488_device.serial_poll_mode && ((b & 0x60u) == 0x40u) && !mta(b)) {
             ieee488_device.listener = IEEE488_L_LIDS;
             ieee488_device.listen_primary_addressed = false;
@@ -211,20 +217,20 @@ static void decode_command(uint8_t b) {
             ieee488_device.listener = IEEE488_L_LIDS;
             ieee488_device.listen_primary_addressed = false;
         }
-        if (!ieee488_device.cfg->extended_address && mla(b)) ieee488_device.listener = IEEE488_L_LADS;
         if (ieee488_device.cfg->extended_address) {
             if (mla(b))
                 ieee488_device.listen_primary_addressed = true;
             else if (pcg(b))
                 ieee488_device.listen_primary_addressed = false;
-            if (!pp_followup && ieee488_device.listen_primary_addressed && msa(b))
-                ieee488_device.listener = IEEE488_L_LADS;
+            listen_address = !pp_followup && ieee488_device.listen_primary_addressed && msa(b);
+        } else {
+            listen_address = mla(b);
         }
+        if (listen_address) ieee488_device.listener = IEEE488_L_LADS;
     }
 
     /* RL1, 2.8: enter remote on listen-addressing event while REN is asserted. */
-    bool listener_addressed = (ieee488_device.listener == IEEE488_L_LADS || ieee488_device.listener == IEEE488_L_LACS);
-    if (REN_IS_ASSERTED() && listener_addressed && !was_listener_addressed) {
+    if (listen_address && REN_IS_ASSERTED()) {
         if (ieee488_device.rl == IEEE488_RL_LOCS)
             set_rl(IEEE488_RL_REMS);
         else if (ieee488_device.rl == IEEE488_RL_LWLS)
@@ -244,7 +250,7 @@ static void decode_command(uint8_t b) {
             if (addressed && ieee488_device.cb->device_trigger) ieee488_device.cb->device_trigger();
             break;
         case IEEE488_CMD_LLO:
-            if (rl == IEEE488_RL_LOCS)
+            if (rl == IEEE488_RL_LOCS && REN_IS_ASSERTED())
                 set_rl(IEEE488_RL_LWLS);
             else if (rl == IEEE488_RL_REMS)
                 set_rl(IEEE488_RL_RWLS);
@@ -311,7 +317,6 @@ void ieee488_reset(bool from_power_on) {
         ieee488_device.last_atn = false;
         ieee488_device.last_idy = false;
         update_bus_role(false);
-        ieee488_device.last_ren = REN_IS_ASSERTED();
     }
 
     if (from_power_on) {
@@ -343,9 +348,10 @@ void ieee488_init(void) {
  * @param request true to request service, false to clear it.
  */
 void ieee488_request_service(bool request) {
-    ieee488_device.service_pending = request;
-    if (request && ieee488_device.sr == IEEE488_SR_NPRS) ieee488_device.sr = IEEE488_SR_SQRS;
-    if (!request) ieee488_device.sr = IEEE488_SR_NPRS;
+    ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
+        ieee488_device.service_pending = request;
+        update_service_request();
+    }
 }
 
 /** @brief Return the device to local control.
@@ -495,7 +501,7 @@ static inline void source_abort_byte(void) {
     ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
         if (ieee488_device.restart_loop) return;
         enter_talk_role();
-        ieee488_device.tx_loaded = false;
+        if (ieee488_device.talker != IEEE488_T_SPAS) ieee488_device.tx_loaded = false;
     }
 }
 
@@ -505,29 +511,30 @@ static void source(void) {
     ieee488_sh_state_t sh;
     bool ndac;
     bool nrfd;
+    bool serial_poll;
     ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
         if (ieee488_device.restart_loop) return;
         sh = ieee488_device.sh;
         ndac = NDAC_IS_ASSERTED();
         nrfd = NRFD_IS_ASSERTED();
+        serial_poll = ieee488_device.talker == IEEE488_T_SPAS;
     }
     switch (sh) {
-        case IEEE488_SH_SIDS:
+        case IEEE488_SH_SIDS: {
             if (ieee488_device.restart_loop) return;
-            if (!ieee488_device.tx_loaded) {
-                if (ieee488_device.talker == IEEE488_T_SPAS) {
-                    uint8_t s = ieee488_device.cb->status_byte ? ieee488_device.cb->status_byte() : 0;
-                    ieee488_device.tx_byte = (uint8_t)((s & 0xBFu) | ((ieee488_device.sr == IEEE488_SR_APRS) ? 0x40u : 0));
-                    ieee488_device.tx_end = true;
-                    ieee488_device.tx_loaded = true;
-                } else if (ieee488_device.cb->tx_next)
-                    ieee488_device.tx_loaded = ieee488_device.cb->tx_next(&ieee488_device.tx_byte, &ieee488_device.tx_end);
+            uint8_t status = 0;
+            if (serial_poll) {
+                if (ieee488_device.cb->status_byte) status = ieee488_device.cb->status_byte();
+            } else if (!ieee488_device.tx_loaded && ieee488_device.cb->tx_next) {
+                ieee488_device.tx_loaded = ieee488_device.cb->tx_next(&ieee488_device.tx_byte, &ieee488_device.tx_end);
             }
-            if (ieee488_device.tx_loaded) {
+            if (serial_poll || ieee488_device.tx_loaded) {
                 ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
                     if (ieee488_device.restart_loop) return;
-                    DRIVE_DIO(ieee488_device.tx_byte, true);
-                    if (ieee488_device.cfg->use_eoi && ieee488_device.tx_end) {
+                    if (serial_poll)
+                        status = (uint8_t)((status & 0xBFu) | ((ieee488_device.sr == IEEE488_SR_APRS) ? 0x40u : 0));
+                    DRIVE_DIO(serial_poll ? status : ieee488_device.tx_byte, true);
+                    if (ieee488_device.cfg->use_eoi && (serial_poll || ieee488_device.tx_end)) {
                         EOI_ASSERT();
                     } else {
                         EOI_RELEASE();
@@ -538,6 +545,7 @@ static void source(void) {
                 }
             }
             break;
+        }
 
         case IEEE488_SH_SDYS:
             if (ieee488_device.restart_loop) return;
@@ -558,8 +566,12 @@ static void source(void) {
             if (!ndac) {
                 ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
                     if (ieee488_device.restart_loop) return;
-                    /* Byte accepted when NDAC releases in STRS; consume it immediately. */
-                    ieee488_device.tx_loaded = false;
+                    if (!serial_poll) {
+                        ieee488_device.tx_loaded = false;
+                    } else if (ieee488_device.sr == IEEE488_SR_APRS) {
+                        /* Consume the request now, but keep APRS until SPAS ends. */
+                        ieee488_device.service_pending = false;
+                    }
                     DAV_RELEASE();
                     ieee488_device.sh = IEEE488_SH_SWNS;
                     arm_handshake();
@@ -575,11 +587,6 @@ static void source(void) {
                 ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
                     if (ieee488_device.restart_loop) return;
                     enter_talk_role();
-                    /* SR2.7: after a serial poll response byte handshake, clear SR latch. */
-                    if (ieee488_device.talker == IEEE488_T_SPAS && (ieee488_device.sr == IEEE488_SR_APRS || ieee488_device.sr == IEEE488_SR_SQRS)) {
-                        ieee488_device.sr = IEEE488_SR_NPRS;
-                    }
-                    ieee488_device.service_pending = false;
                 }
             } else if (expired_handshake()) {
                 source_abort_byte();
@@ -641,37 +648,16 @@ void ieee488_poll(void) {
 
     /* SC LOW remains in every RL state so REN is received even in local
        mode. DC HIGH likewise remains independent of remote/local state. */
-    /* RL1, 2.8: MLA while REN enters remote; REN false returns local unless locked out. */
-    bool ren = REN_IS_ASSERTED();
-    bool ren_rise = false;
-    ren_rise = ren && !ieee488_device.last_ren;
-    ieee488_device.last_ren = ren;
-    // Listener state can have been modified by the INTR handler
-    ieee488_l_state_t listener_state;
-    ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
-        listener_state = ieee488_device.listener;
-    }
-    if (!ren) {
-        if (ieee488_device.rl == IEEE488_RL_REMS)
-            set_rl(IEEE488_RL_LOCS);
-        else if (ieee488_device.rl == IEEE488_RL_RWLS)
-            set_rl(IEEE488_RL_LWLS);
-    } else if (ren_rise && (listener_state == IEEE488_L_LADS || listener_state == IEEE488_L_LACS)) {
-        if (ieee488_device.rl == IEEE488_RL_LOCS)
-            set_rl(IEEE488_RL_REMS);
-        else if (ieee488_device.rl == IEEE488_RL_LWLS)
-            set_rl(IEEE488_RL_RWLS);
-    }
-
-    if (ieee488_device.restart_loop) return;
+    if (!REN_IS_ASSERTED()) set_rl(IEEE488_RL_LOCS);
 
     bool talking;
+    bool listening;
     ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
         if (ieee488_device.restart_loop) return;
         talking = !atn && ieee488_is_talker();
+        listening = ieee488_is_listener();
         /* SRQ is independent of TE. Protect the shared GPIO direction register. */
-        if (ieee488_device.service_pending && ieee488_device.sr == IEEE488_SR_NPRS) ieee488_device.sr = IEEE488_SR_SQRS;
-        if (ieee488_device.talker == IEEE488_T_SPAS && ieee488_device.sr == IEEE488_SR_SQRS) ieee488_device.sr = IEEE488_SR_APRS;
+        update_service_request();
         if (ieee488_device.sr == IEEE488_SR_SQRS) {
             SRQ_ASSERT();
         } else {
@@ -680,7 +666,7 @@ void ieee488_poll(void) {
     }
     if (talking)
         source();
-    else if (!idy && (atn || listener_state == IEEE488_L_LACS))
+    else if (!idy && (atn || listening))
         acceptor(atn);
 
     // TODO: if you support multiple addresses, then this will need to move elsewhere

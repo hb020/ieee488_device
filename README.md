@@ -38,7 +38,8 @@ Usage:
 ```text
 python3 visatest -h
 usage: python3 visatest [-h] [-t {vxi11,hislip,socket,gateway}] [-p PORT] [-a ADDRESSES] [-V {py,ni,keysight,rs}]
-                                 [-T {0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19} [{0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19} ...]] [-cs]
+                                 [-T TEST [TEST ...]] [-cs] [--protocol-gpib GPIB0::INTFC]
+                                 [--protocol-console ASRL_RESOURCE]
                                  [-L {DEBUG,INFO,WARNING,ERROR,CRITICAL}] [--discover [id]] [--info] [--attributes]
                                  [device_ip]
 
@@ -62,8 +63,8 @@ options:
                         The VISA provider to use. Default is the system default.
                         Use 'py' for pyvisa-py, 'ni' for NI-Visa, 'keysight' for Agilent/Keysight Visa, 'rs' for R&S Visa.
                         To see what VISA providers are available on your system, run 'pyvisa-info' or run this program with '--info' (same thing).
-  -T, --test {0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19} [{0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19} ...]
-                        One or more test numbers to run (separated by spaces). Valid values are 0, or 1..19.
+  -T, --test TEST [TEST ...]
+                        One or more test numbers to run (separated by spaces). Valid values are 0, or 1..22.
                          0 All
                          1 Basic
                          2 End conditions: EOS
@@ -84,6 +85,9 @@ options:
                         17 Lock: after open
                         18 Trigger
                         19 Remote/Local
+                        20 Protocol: REN clears lockout
+                        21 Protocol: repeated serial poll RQS
+                        22 Protocol: extended talker OSA
   -cs, --auto-chunk-size
                         Enable automatic chunk size correction, needed with some gateways for the long reads/writes.
   -L, --log-level {DEBUG,INFO,WARNING,ERROR,CRITICAL}
@@ -95,6 +99,20 @@ options:
                         This is equivalent to running 'pyvisa-info'.
   --attributes          Print information about the VISA attributes of the instrument, and exit.
                         If provided, this uses the log level setting, the visa provider setting, the type and the device IP.
+```
+
+Protocol tests 20–22 are opt-in, and use `--protocol-gpib` with a local VISA
+`GPIB::INTFC` resource whose controller supports raw command and data
+transfers. Run on a dedicated bus: these tests pulse IFC and change REN.
+They do not use the LAN gateway. Test 20 additionally needs the device's
+115200-baud serial console (`--protocol-console`); use the firmware's `d`
+menu command to select **verbose** debug output before starting. Test 22
+requires a device configured for the specified secondary address and EOI
+enabled on replies.
+
+```sh
+python3 tests/visatest -a 5,1 -T 20 21 22 \
+  --protocol-gpib GPIB0::INTFC --protocol-console 'ASRL3::INSTR'
 ```
 
 ## Status
