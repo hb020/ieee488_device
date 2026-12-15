@@ -1,0 +1,292 @@
+"""Live test 23: VXI-11.2 B.4.5–12, on an isolated IEEE-488 fixture bus."""
+
+import time
+from contextlib import ExitStack, contextmanager
+from functools import cache, partial
+
+from pyvisa.errors import VisaIOError
+from pyvisa.resources import SerialInstrument
+
+from gateway_p1_common import BenchUnsafe, P1Bench, require_error
+from gateway_rawrpc import (
+    DOCMD_ATN_CONTROL, DOCMD_REN_CONTROL, IncompleteCheck, READ_END, RpcError, Vxi11Error, bus_status, expect_docmd,
+    expect_read, fixture_id, send_interface_commands, write_all,
+)
+from visadevice_base import visadevice_base
+
+
+TRIGGER, CLEAR, REMOTE, LOCAL = 14, 15, 16, 17
+UNADDRESS = b"\x3f\x5f"  # UNL, UNT
+LLO, GET = b"\x11", b"\x08"
+RL = {"Remote", "Local", "Remote lockout", "Local lockout"}
+WINDOW = 0.4  # Bounded collection window (including silence on excluded consoles).
+
+# Procedure, interface-link?, rule, operation, externally reviewed bus observation.
+MAPPINGS = (
+    (CLEAR, False, "B.4.5", "clear", "selected SEND SETUP and SDC"),
+    (CLEAR, True,  "B.4.6", "clear", "universal DCL"),
+    (TRIGGER, False, "B.4.7", "trigger", "selected SEND SETUP and GET"),
+    (TRIGGER, True,  "B.4.8", "trigger", "GET without changing the existing listener set"),
+    (REMOTE, False, "B.4.9", "remote", "ENABLE REMOTE for the selected listener, then LLO"),
+    (REMOTE, True,  "B.4.10", "remote", "no bus action during rejected interface remote"),
+    (LOCAL, False, "B.4.11", "local", "selected SEND SETUP and GTL"),
+    (LOCAL, True,  "B.4.12", "local", "no bus action during rejected interface local"),
+)
+
+
+def _listeners(addresses):
+    commands = bytearray(UNADDRESS)
+    for address in addresses:
+        primary, *secondary = map(int, address.split(","))
+        commands.append(0x20 + primary)
+        if secondary:
+            commands.append(0x60 + secondary[0])
+    return bytes(commands)
+
+
+def _line(p, lid, command, asserted):
+    value = int(asserted).to_bytes(2, "big")
+    if expect_docmd(p.core, lid, command, value, 2) != value:
+        raise AssertionError(f"line control {command:#x} did not echo {int(asserted)}")
+    if command == DOCMD_REN_CONTROL and bus_status(p.core, lid, 1) != asserted:
+        raise AssertionError(f"Bus Status REN did not follow {int(asserted)}")
+
+
+def _reset_rl(p, bus):
+    send_interface_commands(p.core, bus, UNADDRESS)
+    _line(p, bus, DOCMD_REN_CONTROL, False)
+    # IEEE 488.2 §16.2.11: leave REN released for at least 100 ms before reassertion.
+    time.sleep(0.1)
+
+
+def restore_idle_bus(p, bus, initial_ren):
+    try:
+        _reset_rl(p, bus)
+        if initial_ren:
+            _line(p, bus, DOCMD_REN_CONTROL, True)
+        _line(p, bus, DOCMD_ATN_CONTROL, False)
+    except (OSError, RpcError, Vxi11Error, AssertionError) as exc:
+        raise BenchUnsafe("Could not unaddress peers, clear lockout and restore REN/ATN") from exc
+
+
+def _require_peer(addresses):
+    if not addresses:
+        raise IncompleteCheck("requires an addressed IEEE-488 test fixture")
+    return addresses[0]
+
+
+def _distinct(addresses):
+    parts = {tuple(map(int, a.split(","))) for a in addresses}
+    if len(parts) != len(addresses) or any(len(a) == 2 and a[:1] in parts for a in parts):
+        raise IncompleteCheck("negative controls require distinct fixture addresses")
+
+
+def _wire(p, bus, proc, interface):
+    if interface:
+        if proc == TRIGGER:
+            send_interface_commands(p.core, bus, _listeners(p.addresses[:2]))
+        elif proc in (REMOTE, LOCAL):
+            _reset_rl(p, bus)
+            _line(p, bus, DOCMD_REN_CONTROL, proc == LOCAL)
+        require_error(p.core.generic(bus, proc), 8 if proc in (REMOTE, LOCAL) else 0, f"interface proc {proc}")
+        if proc in (REMOTE, LOCAL) and bus_status(p.core, bus, 1) != (proc == LOCAL):
+            raise AssertionError("Rejected interface RPC changed REN")
+    else:
+        address = _require_peer(p.addresses)
+        with p.peer(address) as link:
+            if proc in (REMOTE, LOCAL):
+                _reset_rl(p, bus)
+                if proc == LOCAL:
+                    _line(p, bus, DOCMD_REN_CONTROL, True)
+                    send_interface_commands(p.core, bus, _listeners([address]) + LLO)
+            require_error(p.core.generic(link.lid, proc), 0, f"{address} proc {proc}")
+
+
+def _status(p, lid, expected, address):
+    error, stb = p.core.readstb(lid)
+    require_error(error, 0, f"readstb {address}")
+    if stb != expected:
+        raise AssertionError(f"peer {address}: expected STB {expected:#04x}, got {stb:#04x}")
+
+
+def _clear_fixture(p, address):
+    try:
+        with p.peer(address) as link:
+            write_all(p.core, link.lid, b"*CLS\n", end=True)
+            _status(p, link.lid, 0, address)
+    except (OSError, RpcError, Vxi11Error, AssertionError) as exc:
+        raise BenchUnsafe(f"Could not restore idle fixture {address}") from exc
+
+
+def _clear_effect(p, bus, interface):
+    target = _require_peer(p.addresses)
+    _distinct(p.addresses)
+    with ExitStack() as stack:
+        for i, address in enumerate(p.addresses):
+            with p.peer(address) as link:
+                write_all(p.core, link.lid, b"*IDN?\n", end=True)
+                identity = fixture_id(address)
+                expect_read(p.core, link.lid, len(identity) + 1, identity, READ_END)
+                stack.callback(_clear_fixture, p, address)
+                write_all(p.core, link.lid, b"*CLS\n", end=True)
+                # The firmware exposes queued output (0x01) independently of a
+                # syntax error (0x04); serial poll consumes neither state.
+                write_all(p.core, link.lid, b"*IDN?\n" if i % 2 == 0 else b"BOGUS\n", end=True)
+        for i, address in enumerate(p.addresses):
+            with p.peer(address) as link:
+                _status(p, link.lid, (1, 4)[i % 2], address)
+        if interface:
+            require_error(p.core.generic(bus, CLEAR), 0, "clear all staged fixtures")
+        else:
+            with p.peer(target) as link:
+                require_error(p.core.generic(link.lid, CLEAR), 0, f"clear staged fixture {target}")
+        for i, address in enumerate(p.addresses):
+            with p.peer(address) as link:
+                _status(p, link.lid, 0 if interface or not i else (1, 4)[i % 2], address)
+    if len(p.addresses) < 2:
+        raise IncompleteCheck("single peer cleared; a second peer is required to distinguish SDC from DCL")
+
+
+def _collect(consoles, events):
+    """Poll ASRL receive buffers concurrently; never query a peer to learn its RL state."""
+    data = [bytearray() for _ in consoles]
+    deadline = time.monotonic() + WINDOW
+    try:
+        while True:
+            for console, buf in zip(consoles, data):
+                n = console.bytes_in_buffer
+                if len(buf) + n > 65536:
+                    raise IncompleteCheck("ASRL output flooded the observation window")
+                if n:
+                    buf.extend(console.read_bytes(n))
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(remaining, 0.01))
+    except (OSError, VisaIOError) as exc:
+        raise IncompleteCheck(f"ASRL observation unavailable: {exc}") from exc
+    results = []
+    for buf in data:
+        if buf and not buf.endswith(b"\n"):
+            raise IncompleteCheck("incomplete ASRL line at the observation boundary")
+        lines = buf.decode("ascii", "replace").splitlines()
+        results.append([s for s in lines if s in events])
+    return results
+
+
+def _observe(consoles, events, expected, addresses, *, setup=False):
+    got = _collect(consoles, events)
+    if got != expected:
+        message = f"ASRL {addresses}: expected {expected}, observed {got}"
+        if setup:
+            raise IncompleteCheck(f"fixture/console preflight: {message}; verify mapping and debug level")
+        raise AssertionError(message)
+
+
+def _console_peers(p, proc, interface):
+    needed = 3 if proc == TRIGGER and interface else 2
+    return [a for a in p.addresses if a in p.consoles][:needed], needed
+
+
+def _serial_effect(p, bus, console, proc, interface):
+    addresses, needed = _console_peers(p, proc, interface)
+    if not addresses:
+        raise IncompleteCheck("requires an address-mapped ASRL fixture console")
+    _distinct(addresses)
+    streams = [console(a) for a in addresses]
+    if len({s.resource_name for s in streams}) != len(streams):
+        raise IncompleteCheck("each peer needs a separate ASRL console")
+    _reset_rl(p, bus)
+    _collect(streams, set())  # Discard stale lines, including reset-to-local reports.
+    events = {"trigger"} if proc == TRIGGER else RL
+    if proc != TRIGGER:
+        _line(p, bus, DOCMD_REN_CONTROL, True)
+
+    # Exercise each console (including negative controls) by a different path:
+    # direct interface commands, not the generic RPC subsequently under test.
+    for i, a in enumerate(addresses):
+        commands = _listeners([a]) + (GET if proc == TRIGGER else b"")
+        send_interface_commands(p.core, bus, commands)
+        event = "trigger" if proc == TRIGGER else "Remote"
+        _observe(streams, events, [[event] if j == i else [] for j in range(len(streams))], addresses, setup=True)
+
+    n = len(addresses)
+    with p.peer(addresses[0]) as target:
+        if proc == TRIGGER:
+            # With only two peers preserve an excluded listener; the three-peer
+            # multi-listener case is still reported incomplete.
+            selected = addresses[:2] if interface and n >= 3 else addresses[:1]
+            send_interface_commands(p.core, bus, _listeners(selected if interface else addresses[1:]))
+            expected = [["trigger"] if a in selected else [] for a in addresses]
+        else:
+            _reset_rl(p, bus)
+            _observe(streams, RL, [["Local"] for _ in streams], addresses, setup=True)
+            if proc == LOCAL:
+                # Put all observed peers in RWLS. GTL must preserve lockout and
+                # must not return an unrelated remote peer to local.
+                _line(p, bus, DOCMD_REN_CONTROL, True)
+                send_interface_commands(p.core, bus, _listeners(addresses) + LLO)
+                _observe(streams, RL, [["Remote", "Remote lockout"] for _ in streams], addresses, setup=True)
+            if interface:
+                expected = [[] for _ in streams]
+            elif proc == LOCAL:
+                expected = [["Local lockout"]] + [[] for _ in streams[1:]]
+            else:
+                expected = [["Remote", "Remote lockout"]] + [["Local lockout"] for _ in streams[1:]]
+        rejected = interface and proc in (REMOTE, LOCAL)
+        if rejected:
+            events = RL | {"trigger", "Addressed", "Unaddressed"}
+        require_error(p.core.generic(bus if interface else target.lid, proc), 8 if rejected else 0, f"proc {proc}")
+        _observe(streams, events, expected, addresses)
+    if n < needed:
+        raise IncompleteCheck(f"observed effects on {addresses}; full routing check needs {needed} peers with consoles")
+
+
+def run_control(p: P1Bench) -> None:
+    with ExitStack() as stack:
+        bus = stack.enter_context(p.interface_link()).lid
+        initial_ren = bus_status(p.core, bus, 1)
+        if initial_ren not in (0, 1):
+            raise AssertionError(f"Invalid initial Bus Status REN: {initial_ren}")
+
+        @cache
+        def manager():
+            # Only select the backend; constructing a legacy tester would open instruments.
+            rm, _ = visadevice_base.get_resource_manager(p.provider)
+            stack.callback(rm.close)
+            return rm
+
+        @cache
+        def console(address):
+            name = p.consoles[address]
+            try:
+                rm = manager()
+                if rm.resource_info(name).interface_type.name != "asrl":
+                    raise IncompleteCheck(f"{address}: {name} is not an ASRL console")
+                stream = stack.enter_context(rm.open_resource(name, open_timeout=1000))
+                if not isinstance(stream, SerialInstrument):
+                    raise IncompleteCheck(f"{address}: {name} is not an ASRL console")
+                stream.timeout = 200
+                stream.baud_rate = 115200
+                return stream
+            except (OSError, VisaIOError, ValueError, RuntimeError) as exc:
+                raise IncompleteCheck(f"cannot use console {address}={name}: {exc}") from exc
+
+        try:
+            for proc, interface, rule, operation, observation in MAPPINGS:
+                kind = "interface" if interface else "device"
+                name = f"VXI-11.2 {rule} {operation} {kind}"
+                resource = p.interface if interface else f"{p.interface},{next(iter(p.addresses), '?')}"
+                error = 8 if interface and proc in (REMOTE, LOCAL) else 0
+                p.case(f"{name} {resource} RPC reply={error}", partial(_wire, p, bus, proc, interface))
+                check = (partial(_clear_effect, p, bus, interface) if proc == CLEAR else
+                         partial(_serial_effect, p, bus, console, proc, interface))
+                peers = p.addresses if proc == CLEAR else _console_peers(p, proc, interface)[0]
+                p.case(f"{name} fixture effects on {peers}", check)
+                p.case(f"{name} bus/RPC capture", partial(
+                    p.evidence, f"control.{operation}.{kind}",
+                    f"Correlate {observation} with the {resource} request/XID at the gateway; verify the mapped sequence "
+                    "and its final handshake precede the reply, or no bus action for a rejected request.",
+                ))
+        finally:
+            restore_idle_bus(p, bus, initial_ren)

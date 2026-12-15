@@ -17,3 +17,4 @@ hw/txs0108e.pdf
 hw/IMXRT1060CEC.pdf
 tests/visatest/bla*.py
 docs/vxi*.pdf
+tests/logs/

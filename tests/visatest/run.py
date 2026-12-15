@@ -34,6 +34,7 @@ from visadevice_trigger import visadevice_trigger
 from visadevice_remotelocal import visadevice_remotelocal
 from visadevice_attributes import visadevice_attributes
 from visadevice_protocol import visadevice_protocol
+from visadevice_gateway_rawrpc import visadevice_gateway_rawrpc
 import logging
 import argparse
 import sys
@@ -57,6 +58,17 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
+def _number_ranges(numbers: list[int]) -> str:
+    """Format registered test numbers, grouping only consecutive ones."""
+    ranges: list[tuple[int, int]] = []
+    for number in sorted(numbers):
+        if ranges and number == ranges[-1][1] + 1:
+            ranges[-1] = (ranges[-1][0], number)
+        else:
+            ranges.append((number, number))
+    return ", ".join(str(start) if start == end else f"{start}–{end}" for start, end in ranges)
+
+
 def main():
     # Parse command line arguments
 
@@ -75,6 +87,7 @@ def main():
         visadevice_trigger,
         visadevice_remotelocal,
         visadevice_protocol,
+        visadevice_gateway_rawrpc,
         # visadevice_attributes, # not included in the tests
     ]
     # the file names. Not much logging in their name, but anyway.
@@ -89,6 +102,7 @@ def main():
         "visadevice_trigger",
         "visadevice_remotelocal",
         "visadevice_protocol",
+        "gateway_rawrpc",
         "visadevice_attributes", # included in the logs
     ]
     # the array of testers, indexed by test number. The first tester is the base tests, the second is the SRQ tests.
@@ -103,11 +117,23 @@ def main():
             test_names = test_names + f"{global_test_nr:2} {step}\n"
             global_test_nr += 1
 
+    def numbers_for(*groups: type) -> list[int]:
+        return [number for tester, _, number, _ in test_steps if tester in groups]
+
+    # Lists follow the same local indices that each tester's run() dispatches.
+    local_gpib = numbers_for(visadevice_protocol)
+    raw_rpc = numbers_for(visadevice_gateway_rawrpc)
+    lan_visa = numbers_for(*(t for t in testers if t not in (visadevice_protocol, visadevice_gateway_rawrpc)))
+    raw_tests = _number_ranges(raw_rpc)
+    p1_tests = _number_ranges(raw_rpc[:4])
+    # all_tests = _number_ranges(numbers_for(*testers))
+
     parser = argparse.ArgumentParser(
         description="Test VXI-11.2 gateways and other VISA devices", formatter_class=argparse.RawTextHelpFormatter
     )
     parser.add_argument(
-        "device_ip", type=str, nargs="?", default=DEFAULT_IP, help="The IP address of the device to use for tests."
+        "device_ip", type=str, nargs="?", default=DEFAULT_IP,
+        help=f"Device or gateway IP for LAN tests {_number_ranges(lan_visa + raw_rpc)} and --attributes. Default: {DEFAULT_IP}.",
     )
     parser.add_argument(
         "-t",
@@ -115,21 +141,25 @@ def main():
         type=str,
         default=DEFAULT_TYPE,
         choices=["vxi11", "hislip", "socket", "gateway"],
-        help=f"The type of device to test. Default is '{DEFAULT_TYPE}'.",
+        help=f"Device type for all tests and --attributes. Default: '{DEFAULT_TYPE}'.\n"
+             f"Raw-RPC tests {raw_tests} run only with 'gateway'.",
     )
     parser.add_argument(
         "-p",
         "--port",
         type=int,
         default=0,
-        help="The port to use for the device. Default is 0, which means the default port for the device type.\nThis is only used for socket and hislip types, and their default ports are respectively 5025 and 4880.",
+        help=f"Override the port for socket or HiSLIP connections in tests {_number_ranges(lan_visa)} and --attributes.\n"
+             "Default: 0 uses the transport default (socket: 5025; HiSLIP: 4880).",
     )
     parser.add_argument(
         "-a",
         "--addresses",
         type=str,
         default=str(DEFAULT_INST),
-        help=f"The addresses on the bus, separated by ';'. Default is {DEFAULT_INST}.\nAddresses may contain secondary addresses, in which case the format is '{{primary}},{{secondary}}'.\nExamples: '1' or '1;2,0;2,1'.\nIs ignored for socket type, and should normally be 0 for hislip and vxi-11.",
+        help=f"Bus addresses for all tests and --attributes, separated by ';'. Default: {DEFAULT_INST}.\n"
+             f"Use 'primary,secondary' for extended addressing (required by test {local_gpib[2]}).\n"
+             "Examples: '1' or '1;2,0;2,1'. Ignored for socket; normally 0 for HiSLIP and VXI-11.",
     )
     parser.add_argument(
         "-V",
@@ -137,12 +167,16 @@ def main():
         type=str,
         default=DEFAULT_PROVIDER,
         choices=visadevice_base.get_possible_visa_providers(),
-        help="The VISA provider to use. Default is the system default.\nUse 'py' for pyvisa-py, 'ni' for NI-Visa, 'keysight' for Agilent/Keysight Visa, 'rs' for R&S Visa.\nTo see what VISA providers are available on your system, run 'pyvisa-info' or run this program with '--info' (same thing).",
+        help=f"Select the VISA provider for tests {_number_ranges(lan_visa + local_gpib)}, --discover and --attributes.\n"
+             f"Test {raw_rpc[0]} also uses it for fixture consoles, not for gateway RPC. Default: system provider.\n"
+             "Use 'py' for pyvisa-py, 'ni' for NI-VISA, 'keysight' for Keysight VISA, 'rs' for R&S VISA.\n"
+             "Use --info or pyvisa-info to list available providers.",
     )
     
     parser.add_argument(
         "-T",
         "--test",
+        metavar="TEST",
         nargs="+",
         type=int,
         choices=range(0, len(test_steps) + 1),
@@ -153,41 +187,49 @@ def main():
         "-cs",
         "--auto-chunk-size",
         action="store_true",
-        help="Enable automatic chunk size correction, needed with some gateways for the long reads/writes.",
+        help=f"Optional for long-transfer tests {_number_ranges(numbers_for(visadevice_longrd, visadevice_longwr))}: "
+             "adjust the chunk size for gateways that need it.",
     )
     parser.add_argument(
         "--protocol-gpib",
         metavar="GPIB0::INTFC",
-        help="Opt in to raw protocol tests on a dedicated local GPIB bus (uses IFC and changes REN).",
+        help=f"Required for local GPIB tests {_number_ranges(local_gpib)}: select a dedicated bus (uses IFC and changes REN).",
     )
     parser.add_argument(
         "--protocol-console",
         metavar="ASRL_RESOURCE",
-        help="VISA serial resource for the REN lockout test; the firmware console must be in verbose mode.",
-    )
-    parser.add_argument(
-        "--gateway-p0",
-        action="store_true",
-        help="Run raw VXI-11.2 P0 RPC checks; requires an isolated test-device bus and may change bus address, REN, ATN and IFC.",
+        help=f"Required for REN lockout test {local_gpib[0]}: select the fixture's verbose VISA serial console.",
     )
     parser.add_argument(
         "--gateway-interface",
         default="gpib0",
-        help="VXI-11.2 interface-link device string used with --gateway-p0 (default: gpib0).",
+        help=f"Select the gateway SICL interface for all tests. Default: gpib0.",
     )
     parser.add_argument(
         "--gateway-pass-control-address",
+        metavar="ADDRESS",
         type=int,
         choices=range(0, 31),
-        help="Peer controller address for the final Pass Control request; restore control outside the suite before reuse.",
+        help=f"Required for the final Pass Control check in test {raw_rpc[4]}: supply the peer controller address (0–30).\n"
+             "Restore control outside the suite before reuse.",
     )
+    parser.add_argument("--gateway-isolated-bus", action="store_true",
+                        help=f"Required for live raw-RPC tests {raw_tests}: confirm an isolated, quiescent fixture bus.")
+    parser.add_argument("--gateway-console", action="append", default=[], metavar="ADDRESS=ASRL_RESOURCE",
+                        help=f"For trigger and remote/local observations in test {raw_rpc[0]}: map a verbose serial console to each peer.")
+    parser.add_argument("--gateway-peer-server", metavar="HOST",
+                        help=f"Optional for test {raw_rpc[2]}: supply a second LAN server for the cross-server lock check.")
+    parser.add_argument("--gateway-evidence", metavar="JSON",
+                        help=f"Supply reviewed capture evidence for P1 tests {p1_tests}; checks missing evidence are incomplete.")
+    parser.add_argument("--gateway-run-id",
+                        help=f"Required with --gateway-evidence for tests {p1_tests}: use the run ID from the manifest.")
     parser.add_argument(
         "-L",
         "--log-level",
         type=str.upper,
         default="INFO",
         choices=["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"],
-        help="The logging level.",
+        help=f"Set logging verbosity for all tests, discovery and attribute queries.",
     )
     parser.add_argument(
         "--discover",
@@ -197,18 +239,19 @@ def main():
         default=False,
         choices=["id"],
         metavar="id",
-        help="Discover the VISA devices auto discoverable by this system, and exit.\nIf provided, this uses the log level setting and the visa provider setting when discovering.\nThe result will also print the output from '*IDN?' if you specify 'id'. This may however disturb older devices.",
+        help="Discover VISA devices and exit without running numbered tests. Uses --log-level and --visa-provider.\n"
+             "Specify 'id' to also query *IDN?; this may disturb older devices.",
     )
     parser.add_argument(
         "--info",
         action="store_true",
-        help="Print information about the VISA providers available on this system, and exit.\nThis is equivalent to running 'pyvisa-info'.",
+        help="Show available VISA providers and exit without running numbered tests (equivalent to pyvisa-info).",
     )
     
     parser.add_argument(
         "--attributes",
         action="store_true",
-        help="Print information about the VISA attributes of the instrument, and exit.\nIf provided, this uses the log level setting, the visa provider setting, the type and the device IP.",
+        help="Show VISA instrument attributes and exit without running numbered tests. Uses the VISA connection options.",
     )
 
     options = {}
@@ -217,23 +260,6 @@ def main():
         # This is the same as pyvisa-info()
         pyvisa.util.get_debug_info(True)
         sys.exit(0)
-    if args.gateway_p0:
-        if args.type != "gateway":
-            parser.error("--gateway-p0 requires --type gateway")
-        gateway_addresses = visadevice_base.validate_instrument_addresses(args.addresses, "gateway")
-        if gateway_addresses is None:
-            parser.error(f"Invalid instrument addresses: {args.addresses}")
-        from gateway_p0 import run_gateway_p0
-
-        logging.getLogger("gateway_p0").setLevel(getattr(logging, args.log_level.upper(), logging.INFO))
-        success = run_gateway_p0(
-            args.device_ip,
-            args.gateway_interface,
-            gateway_addresses,
-            args.gateway_pass_control_address,
-        )
-        sys.exit(0 if success else 1)
-
     # set log levels
     log_level = getattr(logging, args.log_level.upper(), logging.INFO)
     # set the log level of all loggers used in this program
@@ -282,15 +308,14 @@ def main():
     options["auto_chunk_size"] = args.auto_chunk_size
     options["protocol_gpib"] = args.protocol_gpib
     options["protocol_console"] = args.protocol_console
+    options["gateway_interface"] = args.gateway_interface
+    options["gateway_pass_control_address"] = args.gateway_pass_control_address
+    for key in ("gateway_isolated_bus", "gateway_console", "gateway_peer_server", "gateway_evidence", "gateway_run_id"):
+        options[key] = getattr(args, key)
 
     addresses = args.addresses
 
     tests_to_run = args.test
-    if len(tests_to_run) > 0:
-        if 0 in tests_to_run:
-            tests_to_run = [0]
-    else:
-        tests_to_run = [DEFAULT_TEST]
 
     device_ip = args.device_ip
     resource_type = args.type
@@ -306,7 +331,7 @@ def main():
         sys.exit(1)
 
     base_connstring = visadevice_base.get_resourcename_for_instrument(
-        device_ip, visa_provider if visa_provider else "default", "{addr}", resource_type, port
+        device_ip, visa_provider if visa_provider else "default", "{addr}", resource_type, port, args.gateway_interface
     )
     logger.info(
         f"Using connection: '{base_connstring}', addresses: '{addresses}', VISA provider: '{visa_provider if visa_provider else 'default'}', tests to run: {tests_to_run if tests_to_run != [0] else 'all'}, auto chunk size: {options['auto_chunk_size']}, log level: {args.log_level}"
@@ -329,9 +354,12 @@ def main():
 
     # determine tests to run
     ok = True
+    gateway_rawrpc_failed = False
     skipped = 0
     failed = 0
     succeeded = 0
+    incomplete = 0
+    stopped = False
     for i, (tester, step, global_test_nr, local_test_nr) in enumerate(test_steps):
         if global_test_nr in tests_to_run or 0 in tests_to_run:
             try:
@@ -345,14 +373,24 @@ def main():
             t.skipped = 0
             if not t.run(local_test_nr):
                 ok = False
+                gateway_rawrpc_failed |= tester is visadevice_gateway_rawrpc
             skipped += t.skipped
             succeeded += t.succeeded
             failed += t.failed
+            incomplete += getattr(t, "incomplete", 0)
             t.close()
+            if getattr(t, "stop_bus", False):
+                stopped = True
+                logger.error("Stopping remaining tests: the bus state could not be confirmed")
+                break
 
+    verdict = "OK" if ok else ("INCOMPLETE" if incomplete and not failed else "FAILED")
+    extra = f", {incomplete} tests incomplete" if incomplete else ""
     logger.info(
-        f"All tests completed: {'OK' if ok else 'FAILED'}, {skipped} tests skipped, {succeeded} tests succeeded, {failed} tests failed."
+        f"{'Run stopped' if stopped else 'All tests completed'}: {verdict}, {skipped} tests skipped, {succeeded} tests succeeded, {failed} tests failed{extra}."
     )
+    if gateway_rawrpc_failed:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

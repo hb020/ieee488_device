@@ -158,7 +158,7 @@ class visadevice_base(object):
 
     @classmethod
     def get_resourcename_for_instrument(
-        cls, device_ip: str, visa_provider: str, addr: str, resource_type: str = "gateway", visa_port: int = 0
+        cls, device_ip: str, visa_provider: str, addr: str, resource_type: str = "gateway", visa_port: int = 0, gateway_interface: str = "gpib0",
     ) -> str:
         """Get the VISA compatible resource name for the given instrument bus address.
 
@@ -172,6 +172,8 @@ class visadevice_base(object):
         :type resource_type: str
         :param visa_port: The VISA port number (default is 0).
         :type visa_port: int
+        :param gateway_interface: The SICL interface ID for the gateway (default is "gpib0").
+        :type gateway_interface: str
         :return: The VISA compatible resource name
         :rtype: str
         """
@@ -193,7 +195,7 @@ class visadevice_base(object):
                 # E5810 requires SICL in that case to be set to "inst0", making the GPIB device 5:1 to become inst0,5,1.
                 return f"TCPIP::{device_ip}::inst0,{addr}::INSTR"
             else:
-                return f"TCPIP::{device_ip}::gpib0,{addr}::INSTR"
+                return f"TCPIP::{device_ip}::{gateway_interface},{addr}::INSTR"
         raise ValueError(f"Unknown resource_type: {resource_type}. Must be one of 'socket', 'hislip', 'vxi11', or 'gateway'.")
 
     def discover_visa_devices(self, query_id: bool = False) -> list[str]:
@@ -254,7 +256,8 @@ class visadevice_base(object):
         """Destructor to clean up resources."""
         self.close()
 
-    def get_resource_manager(self, visa_provider: Optional[str]) -> tuple[pyvisa.ResourceManager, str]:
+    @staticmethod
+    def get_resource_manager(visa_provider: Optional[str]) -> tuple[pyvisa.ResourceManager, str]:
         """
         Get a PyVISA ResourceManager for the specified VISA provider.
 
@@ -279,9 +282,9 @@ class visadevice_base(object):
                 if os.path.exists(libpath):
                     return pyvisa.ResourceManager(libpath), visa_provider
                 else:
-                    raise Exception(f"NI VISA cannot be found: no '{libpath}' on this system")
+                    raise ValueError(f"NI VISA cannot be found: no '{libpath}' on this system")
             else:
-                raise Exception(f"NI VISA cannot be selected (yet) on {sys.platform}")
+                raise ValueError(f"NI VISA cannot be selected (yet) on {sys.platform}")
         if visa_provider == RESOURCE_MANAGERS[2]:
             if sys.platform == "win32" or sys.platform == "win64":
                 libpath = "C:/Program Files (x86)/IVI Foundation/VISA/WinNT/ktvisa/ktbin/visa32.dll"
@@ -290,18 +293,18 @@ class visadevice_base(object):
                     os.add_dll_directory("C:/Program Files (x86)/Keysight/IO Libraries Suite/bin")
                     return pyvisa.ResourceManager(libpath), visa_provider
                 else:
-                    raise Exception(f"Keysight VISA cannot be found: no '{libpath}' on this system")
+                    raise ValueError(f"Keysight VISA cannot be found: no '{libpath}' on this system")
             else:
-                raise Exception(f"Keysight VISA cannot be selected (yet) on {sys.platform}")
+                raise ValueError(f"Keysight VISA cannot be selected (yet) on {sys.platform}")
         if visa_provider == RESOURCE_MANAGERS[3]:
             if sys.platform == "win32" or sys.platform == "win64":
                 libpath = "C:/Program Files (x86)/IVI Foundation/VISA/WinNT/RsVisa/bin/visa32.dll"
                 if os.path.exists(libpath):
                     return pyvisa.ResourceManager(libpath), visa_provider
                 else:
-                    raise Exception(f"R&S VISA cannot be found: no '{libpath}' on this system")
+                    raise ValueError(f"R&S VISA cannot be found: no '{libpath}' on this system")
             else:
-                raise Exception(f"R&S VISA cannot be selected (yet) on {sys.platform}")
+                raise ValueError(f"R&S VISA cannot be selected (yet) on {sys.platform}")
         else:
             return pyvisa.ResourceManager(""), "default"  # TODO: find out what visa this really is
 

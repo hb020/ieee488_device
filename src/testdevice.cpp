@@ -1110,7 +1110,7 @@ void addressed_changed(bool addressed) {
     digitalWrite(LED_B, addressed ? LOW : HIGH);
 #endif
 #ifdef teensy41
-    digitalWrite(LED_BUILTIN, addressed ? LOW : HIGH);
+    digitalWrite(LED_BUILTIN, addressed ? HIGH : LOW);
 #endif
     if (debug_level > 1) {
         Serial.print(addressed ? "Addressed" : "Unaddressed");

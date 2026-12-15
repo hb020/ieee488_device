@@ -1,0 +1,370 @@
+"""Test 24: VXI-11.2 interrupt callbacks and serial polls on an isolated fixture bus."""
+
+import logging
+import select
+import socket
+import struct
+import time
+from collections import Counter
+from contextlib import ExitStack, contextmanager
+
+from gateway_p1_common import BenchUnsafe, P1Bench, require_error
+from gateway_rawrpc import (
+    IncompleteCheck, READ_END, RpcError, Vxi11Error, XdrReader, bus_status, expect_read, fixture_id, write_all,
+)
+
+
+_PROGRAM = 0x0607B1
+_WAIT = 3.0
+_QUIET = 0.25
+_MAX_RECORD = 4096
+_A, _B, _INTERFACE = b"A\0srq", b"B\0irq\xff", b"interface\0"
+
+
+def _handle(record: bytes) -> bytes:
+    r = XdrReader(record)
+    r.uint()  # xid: a one-way call, never replied to
+    header = tuple(r.uint() for _ in range(5))
+    if header != (0, 2, _PROGRAM, 1, 30):
+        raise RpcError(f"Expected RPC v2 CALL to DEVICE_INTR v1 device_intr_srq; got {header}")
+    for _ in range(2):  # opaque_auth credential and verifier
+        r.uint()
+        r.opaque()
+    handle = r.opaque()
+    if len(handle) > 40 or r.remaining():
+        raise RpcError("Unexpected device_intr_srq argument data")
+    return handle
+
+
+def _ready(sock, deadline):
+    remaining = deadline - time.monotonic()
+    return remaining > 0 and bool(select.select([sock], [], [], remaining)[0])
+
+
+def _record(sock):
+    deadline = time.monotonic() + _WAIT
+
+    def exact(size):
+        data = bytearray()
+        while len(data) < size:
+            if not _ready(sock, deadline):
+                raise RpcError("Interrupt RPC record did not finish in time")
+            chunk = sock.recv(size - len(data))
+            if not chunk:
+                raise RpcError("Interrupt channel closed during callback")
+            data.extend(chunk)
+        return data
+
+    record = bytearray()
+    for _ in range(64):
+        marker, = struct.unpack(">I", exact(4))
+        size = marker & 0x7FFFFFFF
+        if size > _MAX_RECORD - len(record):
+            raise RpcError("Interrupt RPC record exceeds receiver limit")
+        record.extend(exact(size))
+        if marker & 0x80000000:
+            return bytes(record)
+    raise RpcError("Interrupt RPC exceeds fragment limit")
+
+
+class _Callbacks:
+    def __init__(self, sock, udp, gateway):
+        self.sock, self.udp, self.gateway = sock, udp, gateway
+
+    def expect(self, *handles, quiet=None):
+        """One arrival window for the whole multiset, then check for duplicates."""
+        missing = Counter(handles)
+        quiet = _QUIET if quiet is None else quiet
+        deadline = time.monotonic() + (_WAIT if missing else quiet)
+        while _ready(self.sock, deadline):
+            if self.udp:
+                record, peer = self.sock.recvfrom(_MAX_RECORD + 1)
+                if peer[0] != self.gateway:
+                    continue
+                if len(record) > _MAX_RECORD:
+                    raise RpcError("Oversize interrupt datagram")
+            else:
+                record = _record(self.sock)
+            handle = _handle(record)
+            if not missing[handle]:
+                raise AssertionError(f"Unexpected interrupt handle {handle!r}; still expected {dict(missing)}")
+            missing[handle] -= 1
+            if not missing[handle]:
+                del missing[handle]
+            if not missing:
+                deadline = time.monotonic() + quiet
+        if missing:
+            if self.udp:
+                raise IncompleteCheck(f"Missing UDP callback(s) {dict(missing)}; check capture for datagram loss")
+            raise AssertionError(f"Missing interrupt callback(s): {dict(missing)}")
+
+
+@contextmanager
+def _endpoint(core, udp=False):
+    # Use the *connected* core's route, not a wildcard, DNS or a user-supplied callback address.
+    core_sock = core.rpc.sock
+    if core_sock.family != socket.AF_INET:
+        raise IncompleteCheck("VXI-11 callback advertisement requires an IPv4 core connection")
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM if udp else socket.SOCK_STREAM) as listener:
+        listener.bind((core_sock.getsockname()[0], 0))
+        if not udp:
+            listener.listen(1)
+        yield listener, core_sock.getpeername()[0]
+
+
+def _accept(listener, gateway):
+    deadline = time.monotonic() + _WAIT
+    while _ready(listener, deadline):
+        conn, peer = listener.accept()
+        if peer[0] == gateway:
+            return conn
+        conn.close()
+    raise AssertionError("Gateway reported successful TCP create but did not connect")
+
+
+def _restore(operation, *args, **kwargs):
+    try:
+        operation(*args, **kwargs)
+    except (AssertionError, OSError, RpcError, Vxi11Error) as exc:
+        raise BenchUnsafe(f"Interrupt test cleanup could not confirm {operation.__name__}: {exc}") from exc
+
+
+def _destroy(core):
+    require_error(core.destroy_intr_chan(), 0, "destroy_intr_chan")
+
+
+def expect_stream_closed(sock, name):
+    if not _ready(sock, time.monotonic() + _WAIT):
+        raise BenchUnsafe(f"{name}: TCP stream still open at cleanup deadline")
+    try:
+        extra = sock.recv(1)
+    except ConnectionResetError:
+        return  # Both orderly closure and a reset release the stream.
+    if extra:
+        raise AssertionError(f"{name}: unexpected data before TCP teardown")
+
+
+@contextmanager
+def _channel(core, endpoint, udp=False):
+    listener, gateway = endpoint
+    error = core.create_intr_chan(*listener.getsockname(), family=int(udp))
+    if udp and error == 8:
+        logging.getLogger(__name__).info("Optional UDP interrupt transport unsupported (error 8)")
+        yield None
+        return
+    require_error(error, 0, "create_intr_chan(UDP)" if udp else "create_intr_chan(TCP)")
+    with ExitStack() as stack:
+        try:
+            sock = listener if udp else stack.enter_context(_accept(listener, gateway))
+            yield _Callbacks(sock, udp, gateway)
+        finally:
+            _restore(_destroy, core)
+        if not udp:
+            expect_stream_closed(sock, "destroy_intr_chan")
+
+
+def _reject_create(core, address, error, **params):
+    result = core.create_intr_chan(*address, **params)
+    try:
+        require_error(result, error, f"create_intr_chan({params})")
+    finally:
+        if result == 0:
+            _restore(_destroy, core)
+
+
+def _setup(p):
+    core = p.core
+    require_error(core.destroy_intr_chan(), 6, "destroy_intr_chan without channel")
+    with _endpoint(core) as endpoint:
+        listener, _ = endpoint
+        for unsupported in (dict(family=2), dict(program=_PROGRAM + 1), dict(version=2)):
+            _reject_create(core, listener.getsockname(), 8, **unsupported)
+        # Reserve a port on our own core-facing IP, deliberately without listening.
+        with socket.socket() as reserved:
+            reserved.bind((listener.getsockname()[0], 0))
+            _reject_create(core, reserved.getsockname(), 6)
+        with _channel(core, endpoint) as callbacks:
+            require_error(core.create_intr_chan(*listener.getsockname()), 29, "duplicate create_intr_chan")
+            callbacks.expect()
+        require_error(core.destroy_intr_chan(), 6, "destroy_intr_chan after destroy")
+
+
+def _level(core, interface, expected):
+    deadline = time.monotonic() + _WAIT
+    while True:
+        actual = bus_status(core, interface, 2)
+        if actual == expected:
+            return
+        if actual not in (0, 1) or time.monotonic() >= deadline:
+            raise AssertionError(f"Bus Status SRQ expected {expected}, got {actual}")
+        time.sleep(0.01)
+
+
+def _poll(core, lid, expected):
+    error, stb = core.readstb(lid)
+    require_error(error, 0, f"device_readstb link {lid}")
+    if stb != expected:
+        raise AssertionError(f"Serial poll link {lid}: expected {expected:#04x}, got {stb:#04x}")
+
+
+def _enable(core, lid, handle, enabled=True):
+    require_error(core.enable_srq(lid, enabled, handle), 0, f"device_enable_srq({lid}, {enabled})")
+
+
+def _raise(core, interface, lid):
+    write_all(core, lid, b"SRQ\n", end=True)
+    _level(core, interface, 1)
+
+
+@contextmanager
+def _fixtures(p, count):
+    addresses = list({fixture_id(addr): addr for addr in p.addresses}.values())
+    if len(addresses) < count:
+        raise IncompleteCheck(f"Requires {count} distinct addressed IEEE-488.1 fixtures")
+    core = p.core
+    with p.interface_link() as interface, ExitStack() as links, ExitStack() as reset:
+        peers = []
+        for address in addresses[:count]:
+            link = links.enter_context(p.peer(address))
+            reply = fixture_id(address)
+            write_all(core, link.lid, b"*IDN?\n", end=True)
+            expect_read(core, link.lid, len(reply) + 1, reply, READ_END)
+            peers.append((address, link.lid))
+        reset.callback(_restore, _level, core, interface.lid, 0)
+        for _, lid in peers:
+            reset.callback(_restore, write_all, core, lid, b"*CLS\n", end=True)
+            reset.callback(_restore, _enable, core, lid, b"", False)
+            write_all(core, lid, b"*CLS\n", end=True)
+        _level(core, interface.lid, 0)
+        yield interface.lid, peers
+
+
+@contextmanager
+def _pending_id(core, address, lid):
+    reply = fixture_id(address)
+    write_all(core, lid, b"*IDN?\n", end=True)  # Fixture bit 0: a reply is pending.
+    try:
+        yield
+    finally:
+        _restore(expect_read, core, lid, len(reply) + 1, reply, READ_END)
+
+
+def _serial_poll(p):
+    core = p.core
+    with _fixtures(p, 1) as (interface, peers):
+        address, lid = peers[0]
+        _poll(core, lid, 0)
+        _raise(core, interface, lid)
+        with _pending_id(core, address, lid):
+            error, _ = core.readstb(interface)
+            require_error(error, 8, "device_readstb(interface) while SRQ high")
+            _level(core, interface, 1)
+            _poll(core, lid, 0x41)
+            _level(core, interface, 0)
+            _poll(core, lid, 0x01)
+        _poll(core, lid, 0)
+
+
+def _gates(p):
+    core = p.core
+    with _fixtures(p, 1) as (interface, peers), _endpoint(core) as endpoint:
+        _, lid = peers[0]
+        _enable(core, lid, _A)
+        _raise(core, interface, lid)  # No channel: this event must not be replayed.
+        with _channel(core, endpoint) as rx:
+            rx.expect()
+            _enable(core, lid, _B)  # Already enabled; replace handle but don't notify.
+            rx.expect()
+            _poll(core, lid, 0x40)
+            _level(core, interface, 0)
+            _raise(core, interface, lid)
+            rx.expect(_B)
+            _enable(core, lid, _B, False)
+            _poll(core, lid, 0x40)
+            _level(core, interface, 0)
+            _raise(core, interface, lid)
+            rx.expect()
+            _enable(core, lid, _A)  # Previously disabled, line already asserted.
+            rx.expect(_A)
+            _poll(core, lid, 0x40)
+            _level(core, interface, 0)
+        _raise(core, interface, lid)  # Destroy does not reset the enable state.
+        listener, gateway = endpoint
+        deadline = time.monotonic() + _QUIET
+        while _ready(listener, deadline):
+            conn, peer = listener.accept()
+            with conn:
+                if peer[0] == gateway:
+                    raise AssertionError("Gateway reconnected without create_intr_chan")
+        with _channel(core, endpoint) as rx:
+            rx.expect()
+            _poll(core, lid, 0x40)
+            _level(core, interface, 0)
+            _raise(core, interface, lid)
+            rx.expect(_A)
+
+
+def _overlap(p):
+    core = p.core
+    with _fixtures(p, 2) as (interface, peers), _endpoint(core) as endpoint, _channel(core, endpoint) as rx:
+        (_, a), (address_b, b) = peers
+        _enable(core, a, _A)
+        _enable(core, b, _B)
+        _enable(core, interface, _INTERFACE)
+        rx.expect()
+        _raise(core, interface, a)
+        rx.expect(_A, _B, _INTERFACE)  # One per enabled link, irrespective of order or requester.
+        _enable(core, interface, _INTERFACE, False)
+        _poll(core, b, 0)
+        _level(core, interface, 1)
+        write_all(core, b, b"SRQ\n", end=True)
+        # Bus Status cannot distinguish a second requester on an already high line.
+        # Allow its delayed request to mature, then poll only A and verify B held SRQ.
+        rx.expect(quiet=_WAIT)
+        with _pending_id(core, address_b, b):
+            _poll(core, a, 0x40)
+            _level(core, interface, 1)
+            _poll(core, a, 0)
+            _poll(core, b, 0x41)
+            _level(core, interface, 0)
+            _poll(core, b, 0x01)
+        rx.expect()
+        _enable(core, b, _B, False)
+        _raise(core, interface, b)
+        rx.expect(_A)
+        _poll(core, a, 0)
+        _poll(core, b, 0x40)
+        _level(core, interface, 0)
+        rx.expect()
+
+
+def _udp(p):
+    with _endpoint(p.core, udp=True) as endpoint, _channel(p.core, endpoint, udp=True) as rx:
+        if rx is not None:
+            with _fixtures(p, 1) as (interface, peers):
+                _, lid = peers[0]
+                _enable(p.core, lid, _A)
+                rx.expect()
+                _raise(p.core, interface, lid)
+                rx.expect(_A)
+                _poll(p.core, lid, 0x40)
+                _level(p.core, interface, 0)
+                rx.expect()
+            rx.expect()
+
+
+def run_interrupt(p: P1Bench) -> None:
+    def interface_poll():
+        with p.interface_link() as link:
+            require_error(p.core.readstb(link.lid)[0], 8, "device_readstb(interface)")
+
+    p.case("VXI-11 B.2.9–10/B.6.82–92 TCP callback channel lifecycle and setup errors", lambda: _setup(p))
+    p.case("VXI-11.2 B.4.17 interface-link poll rejection", interface_poll)
+    p.case("VXI-11 B.6.31/VXI-11.2 B.4.16–17 full serial-poll byte and acknowledgement", lambda: _serial_poll(p))
+    p.case("VXI-11.2 B.4.13–15 TCP SRQ enable/channel gates and exact handles", lambda: _gates(p))
+    p.case("VXI-11 B.6.110–111/VXI-11.2 B.4.13–16 two requesters and per-link counts", lambda: _overlap(p))
+    p.case("VXI-11 B.3.1/B.6.86 optional UDP interrupt transport", lambda: _udp(p))
+    p.case("IEEE 488.2 §16.2.18 serial-poll and SRQ physical correlation", lambda: p.evidence(
+        "interrupt.serial_poll_trace", "Correlate callback capture with SRQ edges (including overlap), "
+        "addressed READ STATUS BYTE sequence, RQS acknowledgement, and no poll on interface error 8.",
+    ))

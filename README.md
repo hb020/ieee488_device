@@ -34,38 +34,50 @@ It allows testing of a wide range of functionality. See the test options below.
 
 It can be used on any VXI-11.2 compatible gateway, and on hislip, VXI-11 and Socket VISA devices, on a range of IVI backends. It supports a range of devices (which can be extended rather easily). The only device however that supports all test cases is the above mentioned ieee488 device, via a gateway. Especially the EOS to EOI switching is something that is not easily found elsewhere.
 
-Usage:
+Run `python3 tests/visatest --help` from the repository root to see which test
+numbers use each option. The numbers are generated from the registered tests.
+Abbreviated usage:
 
 ```text
 python3 visatest -h
-usage: python3 visatest [-h] [-t {vxi11,hislip,socket,gateway}] [-p PORT] [-a ADDRESSES] [-V {py,ni,keysight,rs}]
-                                 [-T TEST [TEST ...]] [-cs] [--protocol-gpib GPIB0::INTFC]
-                                 [--protocol-console ASRL_RESOURCE]
-                                 [-L {DEBUG,INFO,WARNING,ERROR,CRITICAL}] [--discover [id]] [--info] [--attributes]
-                                 [device_ip]
+usage: python3 visatest [-h] [-t {vxi11,hislip,socket,gateway}] [-p PORT]
+                        [-a ADDRESSES] [-V {py,ni,keysight,rs}]
+                        [-T TEST [TEST ...]] [-cs]
+                        [--protocol-gpib GPIB0::INTFC]
+                        [--protocol-console ASRL_RESOURCE]
+                        [--gateway-interface GATEWAY_INTERFACE]
+                        [--gateway-pass-control-address ADDRESS]
+                        [--gateway-isolated-bus]
+                        [--gateway-console ADDRESS=ASRL_RESOURCE]
+                        [--gateway-peer-server HOST] [--gateway-evidence JSON]
+                        [--gateway-run-id GATEWAY_RUN_ID]
+                        [-L {DEBUG,INFO,WARNING,ERROR,CRITICAL}]
+                        [--discover [id]] [--info] [--attributes]
+                        [device_ip]
 
 Test VXI-11.2 gateways and other VISA devices
 
 positional arguments:
-  device_ip             The IP address of the device to use for tests.
+  device_ip             Device or gateway IP for LAN tests 1–19, 23–27 and --attributes. Default: 192.168.7.116.
 
 options:
   -h, --help            show this help message and exit
   -t, --type {vxi11,hislip,socket,gateway}
-                        The type of device to test. Default is 'gateway'.
-  -p, --port PORT       The port to use for the device. Default is 0, which means the default port for the device type.
-                        This is only used for socket and hislip types, and their default ports are respectively 5025 and 4880.
+                        Device type for all tests and --attributes. Default: 'gateway'.
+                        Raw-RPC tests 23–27 run only with 'gateway'.
+  -p, --port PORT       Override the port for socket or HiSLIP connections in tests 1–19 and --attributes.
+                        Default: 0 uses the transport default (socket: 5025; HiSLIP: 4880).
   -a, --addresses ADDRESSES
-                        The addresses on the bus, separated by ';'. Default is 0.
-                        Addresses may contain secondary addresses, in which case the format is '{primary},{secondary}'.
-                        Examples: '1' or '1;2,0;2,1'.
-                        Is ignored for socket type, and should normally be 0 for hislip and vxi-11.
+                        Bus addresses for all tests and --attributes, separated by ';'. Default: 0.
+                        Use 'primary,secondary' for extended addressing (required by test 22).
+                        Examples: '1' or '1;2,0;2,1'. Ignored for socket; normally 0 for HiSLIP and VXI-11.
   -V, --visa-provider {py,ni,keysight,rs}
-                        The VISA provider to use. Default is the system default.
-                        Use 'py' for pyvisa-py, 'ni' for NI-Visa, 'keysight' for Agilent/Keysight Visa, 'rs' for R&S Visa.
-                        To see what VISA providers are available on your system, run 'pyvisa-info' or run this program with '--info' (same thing).
+                        Select the VISA provider for tests 1–22, --discover and --attributes.
+                        Test 23 also uses it for fixture consoles, not for gateway RPC. Default: system provider.
+                        Use 'py' for pyvisa-py, 'ni' for NI-VISA, 'keysight' for Keysight VISA, 'rs' for R&S VISA.
+                        Use --info or pyvisa-info to list available providers.
   -T, --test TEST [TEST ...]
-                        One or more test numbers to run (separated by spaces). Valid values are 0, or 1..22.
+                        One or more test numbers to run (separated by spaces). Valid values are 0, or 1..27.
                          0 All
                          1 Basic
                          2 End conditions: EOS
@@ -89,17 +101,38 @@ options:
                         20 Protocol: REN clears lockout
                         21 Protocol: repeated serial poll RQS
                         22 Protocol: extended talker OSA
+                        23 Gateway: raw VXI-11.2 P1 check: clear, trigger and remote/local
+                        24 Gateway: raw VXI-11.2 P1 check: interrupts, SRQ and serial poll
+                        25 Gateway: raw VXI-11.2 P1 check: locks, timeouts and ordering
+                        26 Gateway: raw VXI-11.2 P1 check: errors, abort and disconnect recovery
+                        27 Gateway: raw VXI-11.2 P0 checks
   -cs, --auto-chunk-size
-                        Enable automatic chunk size correction, needed with some gateways for the long reads/writes.
+                        Optional for long-transfer tests 11–12: adjust the chunk size for gateways that need it.
+  --protocol-gpib GPIB0::INTFC
+                        Required for local GPIB tests 20–22: select a dedicated bus (uses IFC and changes REN).
+  --protocol-console ASRL_RESOURCE
+                        Required for REN lockout test 20: select the fixture's verbose VISA serial console.
+  --gateway-interface GATEWAY_INTERFACE
+                        Select the gateway SICL interface for all tests. Default: gpib0.
+  --gateway-pass-control-address ADDRESS
+                        Required for the final Pass Control check in test 27: supply the peer controller address (0–30).
+                        Restore control outside the suite before reuse.
+  --gateway-isolated-bus
+                        Required for live raw-RPC tests 23–27: confirm an isolated, quiescent fixture bus.
+  --gateway-console ADDRESS=ASRL_RESOURCE
+                        For trigger and remote/local observations in test 23: map a verbose serial console to each peer.
+  --gateway-peer-server HOST
+                        Optional for test 25: supply a second LAN server for the cross-server lock check.
+  --gateway-evidence JSON
+                        Supply reviewed capture evidence for P1 tests 23–26; checks missing evidence are incomplete.
+  --gateway-run-id GATEWAY_RUN_ID
+                        Required with --gateway-evidence for tests 23–26: use the run ID from the manifest.
   -L, --log-level {DEBUG,INFO,WARNING,ERROR,CRITICAL}
-                        The logging level.
-  --discover [id]       Discover the VISA devices auto discoverable by this system, and exit.
-                        If provided, this uses the log level setting and the visa provider setting when discovering.
-                        The result will also print the output from '*IDN?' if you specify 'id'. This may however disturb older devices.
-  --info                Print information about the VISA providers available on this system, and exit.
-                        This is equivalent to running 'pyvisa-info'.
-  --attributes          Print information about the VISA attributes of the instrument, and exit.
-                        If provided, this uses the log level setting, the visa provider setting, the type and the device IP.
+                        Set logging verbosity for all tests, discovery and attribute queries.
+  --discover [id]       Discover VISA devices and exit without running numbered tests. Uses --log-level and --visa-provider.
+                        Specify 'id' to also query *IDN?; this may disturb older devices.
+  --info                Show available VISA providers and exit without running numbered tests (equivalent to pyvisa-info).
+  --attributes          Show VISA instrument attributes and exit without running numbered tests. Uses the VISA connection options.
 ```
 
 Protocol tests 20–22 are opt-in, and use `--protocol-gpib` with a local VISA
@@ -116,24 +149,49 @@ python3 tests/visatest -a 5,1 -T 20 21 22 \
   --protocol-gpib GPIB0::INTFC --protocol-console 'ASRL3::INSTR'
 ```
 
-For raw VXI-11.2 conformance checks, use `--gateway-p0` with an isolated
-gateway bus and the test device. This mode uses direct ONC/RPC and does not
-depend on VISA to encode protocol fields:
+Gateway tests 23–27 require `--gateway-isolated-bus`, whether selected
+individually or through `-T 0`. Without it, each selected raw-RPC group is
+reported as **incomplete** before it opens a connection. Example P1 run:
 
 ```sh
-python3 tests/visatest 192.0.2.10 --type gateway -a 5 --gateway-p0 \
-  --gateway-pass-control-address 21
+python3 tests/visatest 192.0.2.10 --type gateway -a '5;6;7' -T 23 24 25 26 \
+  --gateway-isolated-bus --gateway-console '5=ASRL3::INSTR' \
+  --gateway-console '6=ASRL4::INSTR' --gateway-console '7=ASRL5::INSTR'
+```
+
+Specify every fixture on the bus. For trigger routing use two addressed
+listeners and a third excluded peer; for overlapping SRQ use two requesters.
+Use verbose serial consoles; raw calls never use a local `GPIB::INTFC`
+as a substitute for the gateway. Test 24 requires that the gateway can
+connect back to the test host. Tests 25–26 stage lock contention, fixture
+delays, cancellation and reconnection. See the [raw-RPC plan](docs/VXI-11_GATEWAY_RAWRPC_PLAN.md)
+for evidence requirements, optional capabilities and recovery.
+
+Test 27 uses direct ONC/RPC for VXI-11.2 P0 conformance checks. It is
+skipped for non-gateway types. On a gateway, confirm isolation even when
+Pass Control is not configured:
+
+```sh
+python3 tests/visatest 192.0.2.10 --type gateway -a 5 -T 27 \
+  --gateway-isolated-bus --gateway-pass-control-address 21
 ```
 
 The checks issue interface-link commands including REN changes, address
 changes, IFC and (when `--gateway-pass-control-address` is supplied) Pass
 Control. They also send fixture-specific `RAW?`/`RAWRD?` binary test messages.
+List all fixtures on the isolated bus with `-a` (for example `-a '5;6,1;6,2'`).
+Test 27 compares each fixture's reported address and probes an unused secondary
+at each extended primary. Keep other devices from asserting SRQ during this run.
+For a multi-interface gateway, repeat the run on each fixture bus with
+`--gateway-interface gpibN`; the test queries, but does not drive, preceding interfaces.
 Replace address `21` with the address of an independently controlled peer.
 Pass Control is tested last and can leave the gateway without control; the
 external controller must restore the bus before reuse. Without this option,
 the suite reports that complete P0 checks were not run. Do not use this mode
 on a production bus. Bus-level signal effects still need a GPIB analyzer;
 LAN RPC replies alone do not prove the physical TCT/IFC/ATN/EOI behavior.
+
+To run the gateway unit tests without hardware, use `python3 -m unittest discover -s tests/unit` from the repository root.
 
 ## Status
 

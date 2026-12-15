@@ -1,0 +1,112 @@
+import logging
+import struct
+from contextlib import closing
+
+from gateway_control import run_control
+from gateway_interrupt import run_interrupt
+from gateway_locking import run_locking
+from gateway_p0 import run_gateway_rawrpc
+from gateway_p1_common import BenchUnsafe, P1Bench
+from gateway_rawrpc import (
+    DEFAULT_TIMEOUT_MS, IncompleteCheck, RpcError, Vxi11Core, Vxi11Error, bus_status, expect_read, fixture_id,
+    write_all,
+)
+from gateway_recovery import run_recovery
+from visadevice_base import visadevice_base
+
+
+class visadevice_gateway_rawrpc:
+    def __init__(
+        self, visa_provider: str | None, device_ip: str, inst_addresses: str, resource_type: str, port: int, options: dict
+    ) -> None:
+        self.device_ip = device_ip
+        self.visa_provider = visa_provider
+        self.inst_addresses = inst_addresses
+        self.resource_type = resource_type
+        self.options = options
+        self.skipped = self.succeeded = self.failed = self.incomplete = 0
+        self.stop_bus = False
+
+    @classmethod
+    def testmethods(cls) -> list[str]:
+        return [
+            "Gateway: raw VXI-11.2 P1 check: clear, trigger and remote/local",
+            "Gateway: raw VXI-11.2 P1 check: interrupts, SRQ and serial poll",
+            "Gateway: raw VXI-11.2 P1 check: locks, timeouts and ordering",
+            "Gateway: raw VXI-11.2 P1 check: errors, abort and disconnect recovery",
+            "Gateway: raw VXI-11.2 P0 checks",
+        ]
+
+    def run(self, test: int) -> bool:
+        name = self.testmethods()[test]
+        logger = logging.getLogger(__name__)
+        self.skipped = self.succeeded = self.failed = self.incomplete = 0
+        self.stop_bus = False
+        if self.resource_type != "gateway":
+            logger.info("%s: skipped (requires --type gateway)", name)
+            self.skipped = 1
+            return True
+
+        addresses = visadevice_base.validate_instrument_addresses(self.inst_addresses, self.resource_type)
+        if addresses is None:
+            logger.error("%s: invalid instrument addresses: %s", name, self.inst_addresses)
+            self.failed = 1
+            return False
+        interface = self.options["gateway_interface"]
+        try:
+            if not self.options.get("gateway_isolated_bus"):
+                raise IncompleteCheck("confirm the isolated, quiescent fixture bus with --gateway-isolated-bus")
+            if test == 4:
+                success = run_gateway_rawrpc(self.device_ip, interface, addresses, self.options.get("gateway_pass_control_address"))
+                self.succeeded = int(success)
+                self.failed = int(not success)
+                return success
+            consoles = {}
+            for entry in self.options.get("gateway_console", []):
+                address, sep, console = entry.partition("=")
+                if not sep or address not in addresses or not console or address in consoles or console in consoles.values():
+                    raise ValueError(f"Expected a unique configured address=serial-resource, got {entry!r}")
+                consoles[address] = console
+            with closing(Vxi11Core(self.device_ip, DEFAULT_TIMEOUT_MS / 1000)) as core:
+                bench = P1Bench(core, self.device_ip, interface, addresses, self.visa_provider, consoles,
+                                self.options.get("gateway_evidence"), self.options.get("gateway_run_id"),
+                                self.options.get("gateway_peer_server"))
+                # Do not let a later group (notably P0's handoff) drive an
+                # unidentified fixture or a bus that failed the idle checks.
+                self.stop_bus = True
+                with bench.interface_link() as bus:
+                    gateway = bus_status(core, bus.lid, 8)
+                    if any(int(a.split(",")[0]) == gateway for a in addresses):
+                        raise IncompleteCheck("fixture primary address collides with gateway")
+                    if bus_status(core, bus.lid, 5) != 1:
+                        raise IncompleteCheck("gateway is not controller-in-charge; restore control first")
+                    if bus_status(core, bus.lid, 2) != 0:
+                        raise IncompleteCheck("SRQ already asserted; restore the idle fixture bus first")
+                for address in addresses:
+                    with bench.peer(address) as peer:
+                        write_all(core, peer.lid, b"EOS\n", end=True)
+                        write_all(core, peer.lid, b"*IDN?\n", end=True)
+                        expect_read(core, peer.lid, 64, fixture_id(address), 4)
+                self.stop_bus = False
+                (run_control, run_interrupt, run_locking, run_recovery)[test](bench)
+            result = bench.report
+            logger.info("%s: %d cases passed, %d failed, %d incomplete", name,
+                        result.passed, result.failed, result.incomplete)
+            self.failed = int(bool(result.failed))
+            self.incomplete = int(not self.failed and bool(result.incomplete))
+            self.succeeded = int(not self.failed and not self.incomplete)
+        except IncompleteCheck as exc:
+            logger.warning("INCOMPLETE %s: %s", name, exc)
+            self.incomplete = 1
+        except (BenchUnsafe, OSError, RpcError, struct.error) as exc:
+            logger.error("STOP %s: %s; confirm bus state before reuse", name, exc)
+            self.stop_bus = True
+            self.failed = 1
+        except (AssertionError, Vxi11Error, ValueError) as exc:
+            logger.error("FAIL %s: %s", name, exc)
+            self.failed = 1
+        return bool(self.succeeded)
+
+    def close(self) -> None:
+        # The raw checks close their own RPC connection; no VISA session is opened.
+        pass

@@ -459,8 +459,12 @@ class visadevice_testsrq(visadevice_base.visadevice_base):
                     if not ok:
                         self.failed = 1
                 else:
+                    # The VISA provider may filter callbacks. Raw test 24 checks
+                    # the gateway's exact count; RQS must still identify only the requester.
                     ok, _, nr_intr = self._check_if_had_srq(inst_nr, False, -1, testname, context)
-                    if nr_intr > 0:
+                    if self.resource_type == "gateway" and not ok:
+                        self.failed = 1
+                    if nr_intr > 0 and self.resource_type != "gateway":
                         self.logger.warning(f"{testname}: {nr_intr} SRQ event(s) for {resource_name}, this gateway likely does not filter SRQ events")
 
         for inst_nr, context in self._inst_contexts.items():

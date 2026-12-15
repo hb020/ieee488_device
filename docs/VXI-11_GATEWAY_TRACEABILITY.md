@@ -28,6 +28,11 @@ them, or under a separate product claim.
 
 ### Coverage labels
 
+The clause tables below record the baseline used to identify the P0/P1 gaps.
+For the additions in raw-RPC tests **23–26**, read the [P1 coverage table](#p1-raw-rpc-coverage)
+alongside the original coverage column. These labels describe test assertions,
+not observed gateway conformance.
+
 | Label | Meaning |
 | --- | --- |
 | Covered | The suite asserts the gateway behavior with the IEEE-488.1 fixture. |
@@ -177,10 +182,10 @@ N/A for all rows; common command strings can be used as transfer payloads.
 | `vxi-11.pdf` | §B.4.5; §B.4.6 | Security/authentication is out of scope; concurrent calls may be outstanding and are commonly serialized. | Context; normative ordering/serialization under RULE B.2.2–B.2.4. | N/A |
 | `vxi-11.pdf` | §§B.5.1–B.5.7 | Link/error/flag/timeout/generic parameter definitions; 32-bit XDR integer encoding and opaque byte arrays. | Yes with a raw VXI-11 protocol client and malformed/boundary payloads. | No: PyVISA abstracts these fields and the suite does not inspect wire encoding. |
 | `vxi-11.pdf` | RULE B.6.1–B.6.2; RULE C.1 | Program/version/procedure identifiers and full RPCL data structures must match the specified protocol. | Yes with RPC conformance vectors and packet capture. | Partial: raw mode tests port-map/core discovery and selected RPCL shapes; optional-channel and full-procedure coverage remains open. |
-| `vxi-11.pdf` | RULE B.6.3–B.6.8 (`create_link`) | Optional lock on creation; unique live link ID; `maxRecvSize >= 1024`; abort port returned; client ID does not alter behavior; resource/lock errors; no device-state side effect. | Yes via direct RPC; PyVISA resource opening alone cannot assert all fields or failures. | Partial: raw mode checks live IDs, `maxRecvSize`, per-connection abort port, 14 links, cross-connection ID uniqueness and invalid address; lock/error/no-side-effect matrix remains open. |
+| `vxi-11.pdf` | RULE B.6.3–B.6.8 (`create_link`) | Optional lock on creation; unique live link ID; `maxRecvSize >= 1024`; abort port returned; client ID does not alter behavior; resource/lock errors; no device-state side effect. | Yes via direct RPC; PyVISA resource opening alone cannot assert all fields or failures. | Partial: live IDs and abort port, 14 usable links, error 9 if reached within 32, slot reuse, invalid addresses and queued reply preservation. Lock and other state effects remain open. |
 | `vxi-11.pdf` | RULE B.6.9–B.6.12 (`destroy_link`) | Release link resources/lock/SRQ enable; invalid-link error; no device-state side effect; not abortable. | Yes via direct RPC and post-destroy probes. | Partial: raw mode checks post-destroy write/`device_docmd` invalid-link errors; lock/SRQ cleanup and no-side-effect cases remain open. |
-| `vxi-11.pdf` | RULE B.6.13–B.6.22 (`device_write`) | Bytes and accepted count; END flag on last byte; invalid link/oversize/lock/timeout/I/O/abort error behavior; partial byte count returned on timeout/abort. | Yes with raw RPC and controllable device/bus. | Partial: raw mode checks empty writes, `maxRecvSize+1`, binary-safe payload, split writes, byte counts and END; lock/timeout/I/O/abort/partial-count cases remain open. |
-| `vxi-11.pdf` | RULE B.6.23–B.6.30 (`device_read`) | END/count/termchar/full-buffer stop reasons, combined reason bits, zero-size read; invalid link/lock/timeout/I/O/abort errors; partial count retained on timeout/abort. | Yes with raw RPC and controllable data/end fixture. | Partial: raw mode checks zero/count/term-character/END reasons and binary payload; full-buffer, combined reasons, lock/timeout/I/O/abort and partial-count cases remain open. |
+| `vxi-11.pdf` | RULE B.6.13–B.6.22 (`device_write`) | Bytes and accepted count; END flag on last byte; invalid link/oversize/lock/timeout/I/O/abort error behavior; partial byte count returned on timeout/abort. | Yes with raw RPC and controllable device/bus. | Partial: empty, exact `maxRecvSize` and one-byte-over writes are checked by RPC status/count and fixture checksum; split writes and END are exercised. Lock/timeout/I/O/abort/partial-count cases remain open. |
+| `vxi-11.pdf` | RULE B.6.23–B.6.30 (`device_read`) | END/count/termchar/full-buffer stop reasons, combined reason bits, zero-size read; invalid link/lock/timeout/I/O/abort errors; partial count retained on timeout/abort. | Yes with raw RPC and controllable data/end fixture. | Partial: zero/count, END, CHR enabled/disabled, simultaneous count+END and byte continuity across zero-reason replies (if observed). Lock/I/O/abort and partial-count cases remain open. |
 | `vxi-11.pdf` | RULE B.6.31–B.6.38 (`device_readstb`) | Return status byte; unsupported/invalid-link/lock/timeout/I/O/abort errors. | Yes with raw RPC and SRQ-capable device. | Partial: SRQ tests call `read_stb`; no unsupported/error/lock/abort branches. |
 | `vxi-11.pdf` | RULE B.6.39–B.6.46 (`device_trigger`) | Trigger completion and unsupported/invalid-link/lock/timeout/I/O/abort behavior. | Yes with raw RPC and an observable peer or bus trace. | No: test 18 does not assert trigger effects or error cases with this fixture. |
 | `vxi-11.pdf` | RULE B.6.47–B.6.54 (`device_clear`) | Clear side effect and unsupported/invalid-link/lock/timeout/I/O/abort behavior. | Yes with raw RPC and a peer with observable clear effects. | No: no clear-effect or error assertions. |
@@ -224,7 +229,7 @@ mapping is not normally a gateway requirement.
 | --- | --- | --- | --- | --- |
 | `vxi-11_2.pdf` | §§A.1–A.6 | Scope, mapping objectives, terms and related standards. | Context only. | N/A |
 | `vxi-11_2.pdf` | RULE B.1–B.5; PERMISSION B.1; RECOMMENDATIONS B.1–B.2 | IEEE 488.1 and IEEE 488.2 §15; T5–T8 and L3/L4; replies wait for action completion; at least 14 links per server; REN true after power-on. Optional `rsc` control; recommended two or more servers and resource-based capacity. | Partly: raw RPC and bus capture check controller behavior and capacity. Observe REN at the gateway connector on power-up before issuing LAN or GPIB commands. | Partial: opt-in raw mode checks 14 concurrent links and interface operations; power-on REN, controller subsets and bus-completion correlation remain bench-only. |
-| `vxi-11_2.pdf` | RULE B.1.1–B.1.4; RECOMMENDATION B.1.1 | `gpibN[,primary[,secondary]]` naming; interface and addressed device links; use interface links with care. | Yes with raw `create_link`, distinguish routes using device IDs or a bus trace. | Partial: raw mode checks `gpib0`, configured addressed links, primary/secondary routing and invalid primary address; additional sequential interface names and bus-trace selection remain open. |
+| `vxi-11_2.pdf` | RULE B.1.1–B.1.4; RECOMMENDATION B.1.1 | `gpibN[,primary[,secondary]]` naming; interface and addressed device links; use interface links with care. | Yes with raw `create_link`, distinguish routes using device IDs or a bus trace. | Partial: configured interfaces and preceding sequential names, fixture identity on both link types, mismatched secondaries where available and invalid primary/secondary bounds. Exact bus selection still needs a trace. |
 | `vxi-11_2.pdf` | RULE B.2.1–B.2.2; PERMISSIONS B.2.1–B.2.2 | Full VXI-11 RPC stack and Ethernet/10BASE-T support; other protocols/layers permitted. | Partly: raw RPC and packet capture for protocol; 10BASE-T link partner and connector inspection for the physical port. | Partial: opt-in raw mode exercises TCP port mapping and core RPCs without optional channels; interrupt/abort channels and physical Ethernet checks remain open. |
 | `vxi-11_2.pdf` | RULE B.3.1–B.3.4 | Create/destroy links and interrupt channels, locks and abort are maintained in the interface device; abort active link operations. | Yes with raw VXI-11 RPC and a GPIB trace to check isolation. | Partial: addressed opens, lock contention and SRQ delivery; no lifecycle or abort assertions. |
 | `vxi-11_2.pdf` | RULE B.4.1–B.4.2 | Device writes use addressed SEND control sequence; interface-link writes use SEND DATA BYTES; END flag applied to last byte. | Yes with raw RPC and bus analyzer; establish interface-link addressing via Send Command. | Partial: raw mode checks addressed and interface-link writes, split transfers, binary payloads, counts and END; exact command order requires trace. |
@@ -236,11 +241,11 @@ mapping is not normally a gateway requirement.
 | `vxi-11_2.pdf` | RULE B.4.16–B.4.17 | Device-link `device_readstb` performs READ STATUS BYTE and returns status/RQS; interface-link readstb returns error 8. | Yes with raw RPC, a controllable status source and a GPIB trace. | Partial: tests 6–10 check selected device-link RQS outcomes; no exact status-byte/sequence or interface-link rejection matrix. |
 | `vxi-11_2.pdf` | RULE B.5.1–B.5.4; Table B.1 | `device_docmd` command whitelist, interface-link-only restriction, parameter-length/datasize validation, unsigned integer representation. | Yes with raw VXI-11 `device_docmd` on both link types. | Partial: raw mode checks all seven command values, device-link error 8, unsupported-command error 8, and selected length/`datasize` error 5 cases. |
 | `vxi-11_2.pdf` | RULE B.5.5; command `0x020000` | Send Command runs SEND COMMAND; echoes input data as output. | Yes via direct RPC and a bus analyzer. | Partial: raw mode asserts 0/1/128-byte echoes; actual command bytes/order require analyzer. |
-| `vxi-11_2.pdf` | RULE B.5.6; Table B.2; command `0x020001` | Bus Status supports REMOTE (REN), SRQ, NDAC, system controller, CIC, talker, listener and bus-address queries; returns 2-byte result. | Yes via direct RPC and known bus states. | Partial: raw mode checks all eight selectors, response width/ranges and REN changes; other values need independently controlled bus states. |
+| `vxi-11_2.pdf` | RULE B.5.6; Table B.2; command `0x020001` | Bus Status supports REMOTE (REN), SRQ, NDAC, system controller, CIC, talker, listener and bus-address queries; returns 2-byte result. | Yes via direct RPC and known bus states. | Partial: all selectors and result width/range; staged REN, fixture SRQ and addressing, post-IFC controller state and loss of CIC after Pass Control. Independent NDAC and physical line evidence remain open. |
 | `vxi-11_2.pdf` | RULE B.5.7; command `0x020002` | ATN Control asserts/deasserts ATN and echoes the input. | Yes via direct RPC and bus analyzer. | Partial: raw mode checks zero/nonzero echoes; ATN line state needs analyzer. |
 | `vxi-11_2.pdf` | RULE B.5.8; command `0x020003` | REN Control sets/clears the send-remote-enable message and echoes the input. | Yes via direct RPC and bus analyzer. | Partial: raw mode checks both echoes and REMOTE status, restoring the initial status; bus-line timing needs analyzer. |
 | `vxi-11_2.pdf` | RULE B.5.9; command `0x020004` | Pass Control performs IEEE-488.2 PASS CONTROL to the indicated talk address and echoes input. | Yes via direct RPC; needs a second controller-capable GPIB device. | Partial: raw mode can check the echoed request when given a peer address; TCT/handoff is not verified without that peer/analyzer. |
-| `vxi-11_2.pdf` | RULE B.5.10; command `0x02000A` | Bus Address accepts 0–30, rejects other values with error 5, and echoes valid input. | Yes via direct RPC; verify address and error result. | Partial: raw mode checks 0/30, echo, Bus Status and invalid 31 error; physical bus address use needs trace. |
+| `vxi-11_2.pdf` | RULE B.5.10; command `0x02000A` | Bus Address accepts 0–30, rejects other values with error 5, and echoes valid input. | Yes via direct RPC; verify address and error result. | Partial: raw mode checks 0/30, both byte orders, echo, status, unchanged address after rejecting 31/all-ones, and restoration; physical bus address use needs trace. |
 | `vxi-11_2.pdf` | RULE B.5.11; command `0x020010` | IFC Control executes SEND IFC and returns an empty output. | Yes via direct RPC and scope on IFC. | Partial: raw mode checks empty responses with arbitrary `datasize`; IFC pulse and bus-state effect need scope/analyzer. |
 
 ## Current gateway baseline
@@ -257,7 +262,21 @@ count toward the gateway baseline:
 | Locking (16–17) | Selected lock-on-open and post-open contention outcomes. |
 
 Tests 18–19 make trigger/clear and remote/local calls, but do not assert
-the fixture effects. A successful call is not a pass for those mappings.
+the fixture effects. Test 23 adds those observations; a successful RPC is
+not a pass for those mappings.
+
+### P1 raw-RPC coverage
+
+| Test | Clauses added to the baseline | What runs on the gateway | What still requires independent evidence |
+|---|---|---|---|
+| 23 — control | VXI-11 B.6.39–70; VXI-11.2 B.3, B.4.5–12; IEEE 488.1 §§2.8, 2.10–11 | Compare selected vs universal clear on peers; count GET on selected and excluded consoles; observe remote/local state and rejected interface calls. | GPIB command order and completion relative to each RPC reply. Multiple fixtures and separate consoles are needed for routing. |
+| 24 — interrupts | VXI-11 B.2.6, B.2.9–10, B.3.1, B.6.31–38, B.6.82–95, B.6.110–111; VXI-11.2 B.4.13–17 | Check TCP channel setup/teardown, callback headers, exact handles and per-link counts, late enable, overlapping requesters, full status byte and interface-link rejection. Try UDP if supported. | Correlate SRQ edges, serial-poll handshakes and callback traffic. A single requester does not establish overlap behavior. |
+| 25 — locking and ordering | VXI-11 B.2.2–4, B.4.1–3, B.6.3–7, B.6.71–81 and per-RPC locking rules; IEEE 488.2 §15.2 | Exercise lock ownership on separate cores, lock-aware RPC waits, timing lower bounds, pipelined lock effects and overlapping reads. Check a second server when configured. | Same-target bus serialization, partial write counts, and applicability and behavior of a LAN timeout-disable facility. A finite delay that fails to stage a timeout is not a pass. |
+| 26 — recovery | VXI-11 B.2.5–8, B.4.5, per-RPC errors in B.6, especially B.6.106–109; VXI-11.2 B.3.4 | Check destroyed links, no listener, partial read timeout and read/write abort, queued operations and cleanup after orderly close and TCP reset. | Compare partial counts with bus handshakes and abort/core reply order on a common capture clock. Operation-specific device errors, abort exclusions and stale notifications require reviewed evidence. |
+
+Test **27** is the former test 23 (P0 chapters 1–3) and runs last.
+See the [bench setup and evidence keys](VXI-11_GATEWAY_RAWRPC_PLAN.md#p1-groups-2326).
+The P1 software has offline regressions; no hardware verdict is recorded here.
 
 ## Gateway test plans
 
@@ -267,7 +286,7 @@ recommendations separately. In the plans below, **Python** changes the test
 driver or assertions; **IEEE-488.1 fixture** means changes to the attached
 test device only. Extra bus peers and instruments are listed separately.
 
-Add a raw ONC/RPC mode to [`visatest`](../tests/visatest/) for checks
+Use the raw ONC/RPC groups in [`visatest`](../tests/visatest/) for checks
 that need wire fields, simultaneous channels or interface links. Keep the
 PyVISA tests for end-to-end assertions. Analyzers and consoles observe
 LAN-driven actions; they do not replace the gateway with a local controller.
@@ -275,10 +294,9 @@ Record the rule, LAN link type, request/reply and any bus or fixture evidence
 for each result. A missing fixture leaves a test unverified; a missing
 mandatory mapping is a gateway failure, not a feature skip.
 
-The P0 implementation status and restart steps are tracked in
-[`VXI-11_GATEWAY_P0_PLAN.md`](./VXI-11_GATEWAY_P0_PLAN.md). The raw test path
-is opt-in and still requires execution against a gateway; bus traces and
-physical measurements remain separate evidence.
+The [raw-RPC plan](./VXI-11_GATEWAY_RAWRPC_PLAN.md) documents both P0 and P1
+setup, selection, restart steps and bench evidence. `-T 0` selects all groups;
+both P0 and P1 require `--gateway-isolated-bus` to confirm an isolated bus.
 
 ### Chapter 1 — RPC transport, links and routing (P0)
 
@@ -375,8 +393,8 @@ peer if the existing fixture cannot stage a particular handshake state.
 **Applies to:** VXI-11.2 RULE B.3 and B.4.5–B.4.12; VXI-11
 RULE B.6.39–B.6.70; mapped IEEE 488.2 §§16.2.9–16.2.13 and 16.2.19.
 
-**Python:** Extend tests 18–19 with observable side effects and add raw
-RPC cases for both link types. Preload known clearable state on two peers:
+**Python (test 23):** Complement tests 18–19 with observable side effects
+on both link types. Preload known clearable state on two peers:
 device-link clear must issue SDC to the selected peer, and interface-link
 clear must issue DCL to all peers. Check GET goes only to the selected
 peer on a device link and only to previously addressed listeners on an
@@ -402,8 +420,8 @@ GPIB analyzer. Use at least one peer excluded from a multi-listener trigger.
 and B.6.110–B.6.111; VXI-11.2 RULE B.4.13–B.4.17; IEEE 488.2 §15.2
 and READ STATUS BYTE (§16.2.18).
 
-**Python:** Add a raw interrupt receiver and enforce the expected event
-count in tests 6–10. Verify TCP channel establishment, one per core
+**Python (test 24):** Complement VISA tests 6–10 with a raw interrupt receiver
+that counts callbacks, independent of provider filtering. Verify TCP channel establishment, one per core
 connection, duplicate creation (29), destroy with/without a channel and
 the specified setup errors. Test UDP only if supported. Check the one-way
 `device_intr_srq` call and byte-for-byte opaque handle. Test SRQ low/high,
@@ -429,7 +447,7 @@ sending additional GPIB data.
 and the per-operation lock rules, including B.6.71–B.6.81;
 VXI-11.2 RULE B.3 and B.3.3; IEEE 488.2 §15.2.
 
-**Python:** Extend tests 16–17 with independent connections and raw
+**Python (test 25):** Complement tests 16–17 with independent connections and raw
 RPCs. Assert lock-on-create versus opening without a lock, same-link
 double-lock (11), unlock by a non-owner (12), normal release and subsequent
 access. For each lock-aware RPC, test `waitlock` off, release during wait,
@@ -459,7 +477,7 @@ ordering or completion of bus actions is the assertion.
 as applicable; VXI-11.2 RULE B.3.4; IEEE 488.2 §15.2 no-listener
 detection and error reporting.
 
-**Python:** Build a per-RPC error matrix from the specification tables.
+**Python (test 26):** Use a per-RPC error matrix from the specification tables.
 Check invalid and destroyed link IDs, unsupported operations, invalid
 parameters, lock rejection, I/O timeout and device I/O error where
 applicable. Attempt an interface-link data write with no active acceptor
