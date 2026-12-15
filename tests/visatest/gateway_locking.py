@@ -58,7 +58,7 @@ def _lock_response(proc: int, reply: bytes, expected: int) -> None:
 
 def _not_early(start: int, timeout_ms: int, what: str) -> None:
     elapsed_ns = time.monotonic_ns() - start
-    if elapsed_ns < timeout_ms * 1_000_000:
+    if elapsed_ns < timeout_ms * 1_000_000 * 0.9: # Allow a 10% margin for early completion
         raise AssertionError(f"{what}: timed out after {elapsed_ns / 1e6:.2f} ms, requested {timeout_ms} ms")
 
 

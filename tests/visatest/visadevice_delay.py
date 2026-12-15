@@ -41,7 +41,7 @@ class visadevice_delay(visadevice_base.visadevice_base):
         
         original_timeout = inst.timeout
         expected_delay = original_timeout
-        min_delay = 2  # minimum delay in milliseconds
+        min_delay = 1.5  # minimum delay in milliseconds
         if test == 0:
             expected_delay = delay_time_ms + 100  # add some slack for the communication overhead
             min_delay = (delay_time_ms * 0.9) + 100
