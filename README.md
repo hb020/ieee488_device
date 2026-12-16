@@ -1,50 +1,40 @@
-# IEEE-488.1 (GPIB) device and testing tools
+# IEEE-488.1 (GPIB) device and testing tools <!-- omit in toc -->
 
-- [IEEE-488.1 (GPIB) device and testing tools](#ieee-4881-gpib-device-and-testing-tools)
-  - [Directory structure](#directory-structure)
-    - [IEEE-488.1 (GPIB) device](#ieee-4881-gpib-device)
-    - [Test tools](#test-tools)
-    - [Other directories:](#other-directories)
-  - [IEEE-488.1 (GPIB) device](#ieee-4881-gpib-device-1)
-    - [Status](#status)
-    - [Platforms available](#platforms-available)
-      - [ATmega4809](#atmega4809)
-      - [Teensy 4.1](#teensy-41)
-    - [Compatibility of the device with gateways](#compatibility-of-the-device-with-gateways)
-      - [E5810A](#e5810a)
-      - [AR488](#ar488)
-      - [Side quests on "find"](#side-quests-on-find)
-    - [Supported GPIB functions/capabilities](#supported-gpib-functionscapabilities)
-    - [Supported GPIB command set](#supported-gpib-command-set)
-    - [Other GPIB conformance notes](#other-gpib-conformance-notes)
-    - [Customisation/Integration](#customisationintegration)
-      - [Electrical/HAL assumptions](#electricalhal-assumptions)
-    - [IEEE-488.1 SCPI test commands](#ieee-4881-scpi-test-commands)
-    - [Building and flashing](#building-and-flashing)
-  - [Test tools](#test-tools-1)
-      - [Tests 20–22: local GPIB protocol](#tests-2022-local-gpib-protocol)
-      - [Tests 23–27: LAN gateway raw-RPC checks](#tests-2327-lan-gateway-raw-rpc-checks)
-  - [TODO](#todo)
-  - [AI disclaimer](#ai-disclaimer)
+**Table of Contents**
 
-## Directory structure
+- [Directory structure](#directory-structure)
+- [IEEE-488.1 (GPIB) device](#ieee-4881-gpib-device)
+  - [Status](#status)
+  - [Platforms available](#platforms-available)
+    - [ATmega4809](#atmega4809)
+    - [Teensy 4.1](#teensy-41)
+  - [Compatibility of the device with gateways](#compatibility-of-the-device-with-gateways)
+    - [E5810A](#e5810a)
+    - [AR488](#ar488)
+    - [Side quests on "find"](#side-quests-on-find)
+  - [Supported GPIB functions/capabilities](#supported-gpib-functionscapabilities)
+  - [Supported GPIB command set](#supported-gpib-command-set)
+  - [Other GPIB conformance notes](#other-gpib-conformance-notes)
+  - [Customisation/Integration](#customisationintegration)
+    - [Electrical/HAL assumptions](#electricalhal-assumptions)
+  - [IEEE-488.1 SCPI test commands](#ieee-4881-scpi-test-commands)
+  - [Building and flashing](#building-and-flashing)
+- [Test tools](#test-tools)
+    - [Tests 20–22: local GPIB protocol](#tests-2022-local-gpib-protocol)
+    - [Tests 23–27: LAN gateway raw-RPC checks](#tests-2327-lan-gateway-raw-rpc-checks)
+- [TODO](#todo)
+- [AI disclaimer](#ai-disclaimer)
 
-There are 3 main items in this repo:
+# Directory structure
 
-### IEEE-488.1 (GPIB) device
-
-- firmware: `/src`, `/lib`, `/include`
-- Teensy 4.1 based hardware: `/hw`
-
-### Test tools
-
-- SW: `/tests/visatest`
-
-### Other directories:
-
+- IEEE-488.1 (GPIB) device
+  - Device firmware: `/src`, `/lib`, `/include`
+  - Teensy 4.1 based hardware: `/hw`
+- Test tools
+  - Software suite: `/tests/visatest` (and unit tests etc...)
 - Documentation: `/docs`. Various relevant documentation that mostly has no official web site.
 
-## IEEE-488.1 (GPIB) device
+# IEEE-488.1 (GPIB) device
 
 Portable gnu-11 implementation of an IEEE-488.1 **device-side** interface, excluding the Controller (`C`) interface function.
 
@@ -73,14 +63,14 @@ And after slight modification (that means: deactivation  of the test device code
 - a GPIB interface to any device
 - a GPIB-to-LAN gateway (like ICS's 4865)
 
-### Status
+## Status
 
 The device is pretty feature complete, works well behind on multiple controllers, and has a rather complete test suite that works independently, or with the `tests/visatest` suite.
 
 
-### Platforms available
+## Platforms available
 
-#### ATmega4809
+### ATmega4809
 
 Hardware: Kofotronic PoE Ethernet GPIB adapter
 
@@ -92,30 +82,30 @@ Timing is not compliant, but can be used when alone on the bus.
 - A faster CPU, or elaborated CCL, is required.
 - Interrupt handling on DAV (fetching commands) might be a possible protection against missing commands, but it is unlikely to succeed, since I'd need below 1 µs handling.
 
-#### Teensy 4.1
+### Teensy 4.1
 
-Hardware: custom (in this repo)
+Hardware: custom (in this repo, see `/hw`)
 
 Timing is under investigation, but early measurements show most t2 situations to be compliant. The device has passed all tests so far with other active devices on the bus. 
 
 A Kicad schema and board are in this repo. It uses SN75160 and SN75162 drivers, plus level shifters, making it fully HW compatible and level shift safe. The delay introduced by the SN75162 + TXS0108E is only about 15 ns, inbound and outbound, aleviating worries about potential slow behaviour of the drivers.
 
-### Compatibility of the device with gateways
+## Compatibility of the device with gateways
 
-#### E5810A
+### E5810A
 
 The E5810A will not see the device during a web interface 'Find' if you use a secondary address other than 0. Using no secondary address or using 0 as secondary address is OK. The reason is that it will only initiate in scanning for secondary addresses other than 0 if it finds a reply on secondary address 0.
 
-#### AR488
+### AR488
 
 At the time of writing, a couple of PRs are open at the AR488 repo regarding ppoll and serial poll behaviour.
 
-#### Side quests on "find"
+### Side quests on "find"
 
 - E5810A tests adress "N". If it does not reply, it tests adresses "N,0". If that replies, it will also test the other "N,(1-30)" address combinations one by one.
 - AR488 tests address "N". If it does not reply, it sends the primary address and then all secondary addresses in sequence without looking at NDAC. If at the end it finds NDAC asserted, it will test address "N,0" properly, and then tests all secondary addresses one by one without interlacing the "Talk to" address between the tests. Unless AR488 PR #87 is solved, it will however fail to detect any address other than 0 because it is non compliant.
 
-### Supported GPIB functions/capabilities
+## Supported GPIB functions/capabilities
 
 - `SH1` source handshake — IEEE 488.1-1987 §2.3
 - `AH1` acceptor handshake — §2.4
@@ -130,7 +120,7 @@ At the time of writing, a couple of PRs are open at the AR488 repo regarding ppo
 
 The library deliberately does not implement the `C` function (§2.12), does not drive `ATN`, `IFC`, or `REN`, and ignores `TCT` as required for a non-controller device.
 
-### Supported GPIB command set
+## Supported GPIB command set
 
 | Message |  Code/range | Implementation                                          |
 | ------- | ----------: | ------------------------------------------------------- |
@@ -151,7 +141,7 @@ The library deliberately does not implement the `C` function (§2.12), does not 
 | SAD/PPE | `0x60–0x6F` | Secondary addressing or poll enable according to state  |
 | SAD/PPD | `0x70–0x7F` | Secondary addressing or poll disable according to state |
 
-### Other GPIB conformance notes
+## Other GPIB conformance notes
 
 - §5.7 requires an unsupported/inapplicable command byte to be handshaken and otherwise ignored. The AH machine does this.
 - Device-dependent syntax and meaning are outside IEEE-488.1 (§1.4.1 and §2.1.1); callbacks provide that boundary.
@@ -159,7 +149,7 @@ The library deliberately does not implement the `C` function (§2.12), does not 
 - The implementation supports both normal and extended addressing, selected at runtime. A particular product should advertise only its actual subset.
 - `TCT` is recognized but ignored because the Controller capability is excluded.
 
-### Customisation/Integration
+## Customisation/Integration
 
 1. Implement the several functions and macros mentioned in`ieee488_hal.h`.
 2. Set primary/secondary addresses and timing in `ieee488_config_t`.
@@ -172,13 +162,13 @@ The polling implementation is non-blocking, and the code in the loop MUST be non
 - GPIO edge interrupts
 - translate the FSM into an FPGA/peripheral implementation
 
-#### Electrical/HAL assumptions
+### Electrical/HAL assumptions
 
 IEEE-488 uses negative-true signalling and wired-OR behavior. The HAL uses **logical assertion**, not voltage level: `true` means the message is asserted. The external line interface must meet §3 driver/receiver requirements. `NRFD`, `NDAC`, and `SRQ` must be open-collector/wired-OR. DIO and other output-capable lines require suitable tri-state/open-collector transceivers.
 
 If needed, use SN7516x drivers and potentially also level shifters. The Teensy 4.1 implementation has all that.
 
-### IEEE-488.1 SCPI test commands
+## IEEE-488.1 SCPI test commands
 
 The built-in SCPI interpreter is a basic interpreter, meant only for IEEE-488.1 compliance tests for both gateways and client software. It does not support command chaining, and does not support the full mandatory IEEE-488.2 command set.
 
@@ -241,13 +231,13 @@ Note that `EOS` and use of `EOI` are made to be mutually exclusive in this devic
 
 The serial interface menu also gives control over some of these parameters, but is more fine grained for some, and without limit checking. It also allows debug output over the serial port.
 
-### Building and flashing
+## Building and flashing
 
 Via platformio.
 
 Other plaforms/build methods are also possible, there are few source files.
 
-## Test tools
+# Test tools
 
 In `/tests/visatest`, there is a test suite (that can be used from automated test tools) for testing a wide range of things regarding VXI-11.2, VXI-11, Hislip and raw socket VISA communication.
 
@@ -355,7 +345,7 @@ Console and file logs use `timestamp - level - test number and title - message`.
 Messages outside a numbered test use `-` in the test field.
 Using `-o` overwrites an existing log file rather than appending to it.
 
-#### Tests 20–22: local GPIB protocol
+### Tests 20–22: local GPIB protocol
 
 **Note: this is untested for now**
 
@@ -375,7 +365,7 @@ python3 tests/visatest -a 5,1 -T 20 21 22 \
   --protocol-gpib GPIB0::INTFC --protocol-console 'ASRL3::INSTR'
 ```
 
-#### Tests 23–27: LAN gateway raw-RPC checks
+### Tests 23–27: LAN gateway raw-RPC checks
 
 Use `-L DEBUG` to log every outbound raw-RPC request, including portmapper
 lookups. Each entry shows the program and procedure names, the procedure
@@ -445,7 +435,7 @@ LAN RPC replies alone do not prove the physical TCT/IFC/ATN/EOI behavior.
 
 To run the gateway unit tests without hardware, use `python3 -m unittest discover -s tests/unit` from the repository root.
 
-## TODO
+# TODO
 
 - Test cases to add/complete:
   - concurrent gateways
@@ -461,6 +451,6 @@ To run the gateway unit tests without hardware, use `python3 -m unittest discove
 - streamline documentation
 
 
-## AI disclaimer
+# AI disclaimer
 
 Copilot was used to help check validity against the IEEE 488.1 documents in the `docs` directory.
