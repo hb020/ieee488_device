@@ -1,15 +1,19 @@
 """VXI-11 raw RPC client and fixture helpers shared by the P0 and P1 gateway tests."""
 
+import logging
 import random
 import socket
 import struct
 from dataclasses import dataclass
 
 
+logger = logging.getLogger(__name__)
+
 PORTMAP_PROGRAM = 100000
 PORTMAP_VERSION = 2
 PORTMAP_GETPORT = 3
 VXI11_CORE_PROGRAM = 0x0607AF
+VXI11_ASYNC_PROGRAM = 0x0607B0
 VXI11_CORE_VERSION = 1
 VXI11_CREATE_LINK = 10
 VXI11_DEVICE_WRITE = 11
@@ -31,6 +35,28 @@ DOCMD_REN_CONTROL = 0x020003
 DOCMD_PASS_CONTROL = 0x020004
 DOCMD_BUS_ADDRESS = 0x02000A
 DOCMD_IFC_CONTROL = 0x020010
+
+_RPC_NAMES = {
+    PORTMAP_PROGRAM: ("Portmapper", {PORTMAP_GETPORT: "PMAPPROC_GETPORT"}),
+    VXI11_CORE_PROGRAM: ("VXI-11 Core", {
+        VXI11_CREATE_LINK: "CREATE_LINK",
+        VXI11_DEVICE_WRITE: "DEVICE_WRITE",
+        VXI11_DEVICE_READ: "DEVICE_READ",
+        13: "DEVICE_READSTB",
+        14: "DEVICE_TRIGGER",
+        15: "DEVICE_CLEAR",
+        16: "DEVICE_REMOTE",
+        17: "DEVICE_LOCAL",
+        18: "DEVICE_LOCK",
+        19: "DEVICE_UNLOCK",
+        20: "DEVICE_ENABLE_SRQ",
+        VXI11_DOCMD: "DEVICE_DOCMD",
+        VXI11_DESTROY_LINK: "DESTROY_LINK",
+        25: "CREATE_INTR_CHAN",
+        26: "DESTROY_INTR_CHAN",
+    }),
+    VXI11_ASYNC_PROGRAM: ("VXI-11 Async", {1: "DEVICE_ABORT"}),
+}
 
 
 class RpcError(Exception):
@@ -181,6 +207,12 @@ class RpcClient:
 
         payload = bytes(message.data)
         self.sock.sendall(struct.pack(">I", 0x80000000 | len(payload)) + payload)
+        if logger.isEnabledFor(logging.DEBUG):
+            program_name, procedures = _RPC_NAMES.get(program, ("Unknown program", {}))
+            procedure_name = "NULL" if procedure == 0 else procedures.get(procedure, "Unknown procedure")
+            logger.debug(
+                f"RPC TX {program_name} {procedure_name} ({len(arguments)} bytes): {arguments.hex()}"
+            )
         return xid
 
     def receive(self, xid: int) -> bytes:

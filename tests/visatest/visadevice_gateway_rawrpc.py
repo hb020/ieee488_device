@@ -3,7 +3,7 @@ import struct
 from contextlib import closing
 
 from gateway_control import run_control
-from gateway_interrupt import run_interrupt
+from gateway_interrupt import identify_srq_peers, run_interrupt
 from gateway_locking import run_locking
 from gateway_p0 import run_gateway_rawrpc
 from gateway_p1_common import BenchUnsafe, P1Bench
@@ -30,11 +30,11 @@ class visadevice_gateway_rawrpc:
     @classmethod
     def testmethods(cls) -> list[str]:
         return [
-            "Gateway: raw VXI-11.2 P0 checks",
             "Gateway: raw VXI-11.2 P1 check: clear, trigger and remote/local",
             "Gateway: raw VXI-11.2 P1 check: interrupts, SRQ and serial poll",
             "Gateway: raw VXI-11.2 P1 check: locks, timeouts and ordering",
             "Gateway: raw VXI-11.2 P1 check: errors, abort and disconnect recovery",
+            "Gateway: raw VXI-11.2 P0 checks",
         ]
 
     def run(self, test: int) -> bool:
@@ -82,13 +82,18 @@ class visadevice_gateway_rawrpc:
                         raise IncompleteCheck("gateway is not controller-in-charge; restore control first")
                     if bus_status(core, bus.lid, 2) != 0:
                         raise IncompleteCheck("SRQ already asserted; restore the idle fixture bus first")
-                for address in addresses:
-                    with bench.peer(address) as peer:
-                        write_all(core, peer.lid, b"EOS\n", end=True)
-                        write_all(core, peer.lid, b"*IDN?\n", end=True)
-                        expect_read(core, peer.lid, 64, fixture_id(address), 4)
-                self.stop_bus = False
-                (run_control, run_interrupt, run_locking, run_recovery)[test](bench)
+                if test == 1:
+                    bench.addresses, hp_peer = identify_srq_peers(bench)
+                    self.stop_bus = False
+                    run_interrupt(bench, hp_peer)
+                else:
+                    for address in addresses:
+                        with bench.peer(address) as peer:
+                            write_all(core, peer.lid, b"EOS\n", end=True)
+                            write_all(core, peer.lid, b"*IDN?\n", end=True)
+                            expect_read(core, peer.lid, 64, fixture_id(address), 4)
+                    self.stop_bus = False
+                    {0: run_control, 2: run_locking, 3: run_recovery}[test](bench)
             result = bench.report
             logger.info(
                 f"{name}: {result.passed:d} cases passed, {result.failed:d} failed, {result.incomplete:d} incomplete"

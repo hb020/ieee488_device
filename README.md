@@ -95,11 +95,11 @@ options:
                         20 Protocol: REN clears lockout
                         21 Protocol: repeated serial poll RQS
                         22 Protocol: extended talker OSA
-                        23 Gateway: raw VXI-11.2 P0 checks
-                        24 Gateway: raw VXI-11.2 P1 check: clear, trigger and remote/local
-                        25 Gateway: raw VXI-11.2 P1 check: interrupts, SRQ and serial poll
-                        26 Gateway: raw VXI-11.2 P1 check: locks, timeouts and ordering
-                        27 Gateway: raw VXI-11.2 P1 check: errors, abort and disconnect recovery
+                        23 Gateway: raw VXI-11.2 P1 check: clear, trigger and remote/local
+                        24 Gateway: raw VXI-11.2 P1 check: interrupts, SRQ and serial poll
+                        25 Gateway: raw VXI-11.2 P1 check: locks, timeouts and ordering
+                        26 Gateway: raw VXI-11.2 P1 check: errors, abort and disconnect recovery
+                        27 Gateway: raw VXI-11.2 P0 checks
   -cs, --auto-chunk-size
                         Optional for long-transfer tests 11–12: adjust the chunk size for gateways that need it.
   --protocol-gpib GPIB0::INTFC
@@ -132,24 +132,66 @@ options:
 
 Console and file logs use `timestamp - level - test number and title - message`.
 Messages outside a numbered test use `-` in the test field.
+Using `-o` overwrites an existing log file rather than appending to it.
 
-Protocol tests 20–22 are opt-in, and use `--protocol-gpib` with a local VISA
-`GPIB::INTFC` resource whose controller supports raw command and data
-transfers. Run on a dedicated bus: these tests pulse IFC and change REN.
-They do not use the LAN gateway. Test 20 additionally needs the device's
-115200-baud serial console (`--protocol-console`); use the firmware's `d`
-menu command to select **verbose** debug output before starting. Test 22
-requires a device configured for the specified secondary address and EOI
-enabled on replies.
+#### Tests 20–22: local GPIB protocol
+
+**Note: this is untested for now**
+
+Use a local GPIB controller with a VISA `GPIB::INTFC` resource
+(`--protocol-gpib`) that supports raw command and data transfers. Use a
+dedicated bus: these tests pulse IFC and change REN. None requires a LAN
+gateway or a second test device.
+
+| Test | Device and connections required |
+| --- | --- |
+| **20 — REN clears lockout** | One device running this repository's firmware, plus its 115200-baud VISA serial console (`--protocol-console`). Use the firmware's `d` menu command to select **verbose** debug output; the test reads the remote/local state messages from that console. |
+| **21 — Repeated serial-poll RQS** | One device running this firmware. It must respond to `*CLS` and `SRQ` and report RQS on two reads in the same serial poll. No serial console. |
+| **22 — Extended talker OSA** | One device running this firmware, configured with a secondary address and with EOI enabled on replies. Pass `-a primary,secondary`. The test checks the firmware's `*IDN?` response after matching addressing. No serial console. |
 
 ```sh
 python3 tests/visatest -a 5,1 -T 20 21 22 \
   --protocol-gpib GPIB0::INTFC --protocol-console 'ASRL3::INSTR'
 ```
 
-Gateway tests 23–27 require `--gateway-isolated-bus`, whether selected
-individually or through `-T 0`. Without it, each selected raw-RPC group is
-reported as **incomplete** before it opens a connection. Example P1 run:
+#### Tests 23–27: LAN gateway raw-RPC checks
+
+Use `-L DEBUG` to log every outbound raw-RPC request, including portmapper
+lookups. Each entry shows the program and procedure names, the procedure
+payload length, and only the XDR-encoded procedure arguments in hex.
+Binary payloads can make logs large.
+
+**Note: this is partially tested for now**
+
+All five tests need a VXI-11.2 gateway under test with a dedicated, quiescent
+GPIB bus. Pass `--gateway-isolated-bus` even with `-T 0`; otherwise the
+selected raw-RPC tests are **incomplete** without opening a connection.
+A local `GPIB::INTFC` does not substitute for the gateway.
+
+Use fixtures running this repository's firmware at distinct addresses:
+the suite checks the firmware identity and relies on its specific commands
+and responses. They need not be identical boards, but arbitrary GPIB
+instruments will not substitute for these fixtures. List every fixture on
+the bus with `-a`, except the Pass Control peer controller. Test 24 can
+use a supported HP instrument as its second SRQ requester.
+
+| Test | Firmware fixtures on the gateway bus | Additional hardware or connections |
+| --- | --- | --- |
+| **23 — Clear, trigger, remote/local** | Three fixtures for complete coverage. Two distinguish selected clear from universal clear and provide a target and an excluded peer for remote/local; the full trigger routing check needs two addressed listeners and a third excluded peer. | No second gateway. Give each fixture its own verbose 115200-baud VISA serial console (`--gateway-console ADDRESS=ASRL_RESOURCE`) for trigger and remote/local observations. |
+| **24 — Interrupts, SRQ, serial poll** | One firmware fixture for the single-requester checks. For overlapping requests, add a second firmware fixture or an HP 66332A, 6634B, or 859x spectrum analyzer. | No second gateway or serial console. The gateway must be able to connect back to the test host for interrupt callbacks. |
+| **25 — Locks, timeouts, ordering** | One firmware fixture for contention and staged transfers. | A second VXI-11 LAN server is needed **only** for the optional cross-server lock check (`--gateway-peer-server HOST`). Both servers must reach the **same physical fixture** at the same interface name and address; a second copy of the fixture does not test cross-server locking. No serial console. |
+| **26 — Errors, abort, disconnect recovery** | One firmware fixture for slow transfers, abort and reconnect. | No second gateway or serial console. If a transfer finishes before the abort can be observed, a fixture that can pause at a byte boundary is needed for that check. |
+| **27 — P0 conformance** | One fixture minimum. Add secondary-addressed fixtures if you want to exercise extended addressing. | No second gateway required. For the final Pass Control check, add an independently controlled GPIB controller on the same bus. It may be another gateway or a local GPIB controller capable of accepting and restoring control; it is **not** another device running this firmware. |
+
+For P1 tests 23–26, checks requiring reviewed GPIB/RPC captures are incomplete
+without matching `--gateway-evidence` and `--gateway-run-id` inputs. See the
+[raw-RPC plan](docs/VXI-11_GATEWAY_RAWRPC_PLAN.md) for capture and recovery details.
+
+For a mixed bench, run test 24 separately (for example, `-a '5;7' -T 24`).
+It identifies instruments only at the listed addresses; it does not scan
+the bus. The HP peer's status and SRQ configuration are changed during the test.
+
+Example P1 run:
 
 ```sh
 python3 tests/visatest 192.0.2.10 --type gateway -a '5;6;7' -T 23 24 25 26 \
@@ -157,17 +199,9 @@ python3 tests/visatest 192.0.2.10 --type gateway -a '5;6;7' -T 23 24 25 26 \
   --gateway-console '6=ASRL4::INSTR' --gateway-console '7=ASRL5::INSTR'
 ```
 
-Specify every fixture on the bus. For trigger routing use two addressed
-listeners and a third excluded peer; for overlapping SRQ use two requesters.
-Use verbose serial consoles; raw calls never use a local `GPIB::INTFC`
-as a substitute for the gateway. Test 24 requires that the gateway can
-connect back to the test host. Tests 25–26 stage lock contention, fixture
-delays, cancellation and reconnection. See the [raw-RPC plan](docs/VXI-11_GATEWAY_RAWRPC_PLAN.md)
-for evidence requirements, optional capabilities and recovery.
-
-Test 27 uses direct ONC/RPC for VXI-11.2 P0 conformance checks. It is
-skipped for non-gateway types. On a gateway, confirm isolation even when
-Pass Control is not configured:
+Test 27 is P0 and is last in the numbered sequence because Pass Control can
+leave the gateway without control of the bus. Example with a peer controller
+at GPIB address 21:
 
 ```sh
 python3 tests/visatest 192.0.2.10 --type gateway -a 5 -T 27 \
@@ -177,14 +211,13 @@ python3 tests/visatest 192.0.2.10 --type gateway -a 5 -T 27 \
 The checks issue interface-link commands including REN changes, address
 changes, IFC and (when `--gateway-pass-control-address` is supplied) Pass
 Control. They also send fixture-specific `RAW?`/`RAWRD?` binary test messages.
-List all fixtures on the isolated bus with `-a` (for example `-a '5;6,1;6,2'`).
 Test 27 compares each fixture's reported address and probes an unused secondary
 at each extended primary. Keep other devices from asserting SRQ during this run.
 For a multi-interface gateway, repeat the run on each fixture bus with
 `--gateway-interface gpibN`; the test queries, but does not drive, preceding interfaces.
-Replace address `21` with the address of an independently controlled peer.
-Pass Control is tested last and can leave the gateway without control; the
-external controller must restore the bus before reuse. Without this option,
+Replace `21` with the peer controller's actual primary address, distinct from
+the gateway's and all fixture addresses. The external controller must restore
+the bus before reuse. Without the Pass Control option,
 the suite reports that complete P0 checks were not run. Do not use this mode
 on a production bus. Bus-level signal effects still need a GPIB analyzer;
 LAN RPC replies alone do not prove the physical TCT/IFC/ATN/EOI behavior.
@@ -215,7 +248,7 @@ The device is pretty feature complete, works well behind on multiple controllers
 
 HW: Kofotronic PoE Ethernet GPIB adapter
 
-Timing is not compliant.
+Timing is not compliant, but can be used when alone on the bus.
 
 - The fastest I can get is about 3 µs for t2 or t5, while it should be 200ns. (but what do you expect on a 16/20 MHz device...)
 - None of my gateways have problems with it, PROVIDED there are no other devices on the bus.

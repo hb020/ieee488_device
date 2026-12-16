@@ -112,7 +112,8 @@ def _main(cleanup: ExitStack):
     raw_rpc = numbers_for(visadevice_gateway_rawrpc)
     lan_visa = numbers_for(*(t for t in testers if t not in (visadevice_protocol, visadevice_gateway_rawrpc)))
     raw_tests = _number_ranges(raw_rpc)
-    p1_tests = _number_ranges(raw_rpc[:4])
+    control_test, _, locking_test, _, p0_test = raw_rpc
+    p1_tests = _number_ranges(raw_rpc[:-1])
     # all_tests = _number_ranges(numbers_for(*testers))
 
     parser = argparse.ArgumentParser(
@@ -155,7 +156,7 @@ def _main(cleanup: ExitStack):
         default=DEFAULT_PROVIDER,
         choices=visadevice_base.get_possible_visa_providers(),
         help=f"Select the VISA provider for tests {_number_ranges(lan_visa + local_gpib)}, --discover and --attributes.\n"
-             f"Test {raw_rpc[0]} also uses it for fixture consoles, not for gateway RPC. Default: system provider.\n"
+             f"Test {control_test} also uses it for fixture consoles, not for gateway RPC. Default: system provider.\n"
              "Use 'py' for pyvisa-py, 'ni' for NI-VISA, 'keysight' for Keysight VISA, 'rs' for R&S VISA.\n"
              "Use --info or pyvisa-info to list available providers.",
     )
@@ -190,22 +191,22 @@ def _main(cleanup: ExitStack):
     parser.add_argument(
         "--gateway-interface",
         default="gpib0",
-        help=f"Select the gateway SICL interface for all tests. Default: gpib0.",
+        help=f"Select the gateway SICL interface, including raw-RPC tests {raw_tests}. Default: gpib0.",
     )
     parser.add_argument(
         "--gateway-pass-control-address",
         metavar="ADDRESS",
         type=int,
         choices=range(0, 31),
-        help=f"Required for the final Pass Control check in test {raw_rpc[4]}: supply the peer controller address (0–30).\n"
+        help=f"Required for the final Pass Control check in test {p0_test}: supply the peer controller address (0–30).\n"
              "Restore control outside the suite before reuse.",
     )
     parser.add_argument("--gateway-isolated-bus", action="store_true",
                         help=f"Required for live raw-RPC tests {raw_tests}: confirm an isolated, quiescent fixture bus.")
     parser.add_argument("--gateway-console", action="append", default=[], metavar="ADDRESS=ASRL_RESOURCE",
-                        help=f"For trigger and remote/local observations in test {raw_rpc[0]}: map a verbose serial console to each peer.")
+                        help=f"For trigger and remote/local observations in test {control_test}: map a verbose serial console to each peer.")
     parser.add_argument("--gateway-peer-server", metavar="HOST",
-                        help=f"Optional for test {raw_rpc[2]}: supply a second LAN server for the cross-server lock check.")
+                        help=f"Optional for test {locking_test}: supply a second LAN server for the cross-server lock check.")
     parser.add_argument("--gateway-evidence", metavar="JSON",
                         help=f"Supply reviewed capture evidence for P1 tests {p1_tests}; checks missing evidence are incomplete.")
     parser.add_argument("--gateway-run-id",

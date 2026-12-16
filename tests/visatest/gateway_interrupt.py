@@ -1,16 +1,17 @@
-"""Test 24: VXI-11.2 interrupt callbacks and serial polls on an isolated fixture bus."""
+"""VXI-11.2 interrupt callbacks and serial polls on an isolated fixture bus."""
 
 import logging
+import re
 import select
 import socket
 import struct
 import time
 from collections import Counter
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 
 from gateway_p1_common import BenchUnsafe, P1Bench, require_error
 from gateway_rawrpc import (
-    IncompleteCheck, READ_END, RpcError, Vxi11Error, XdrReader, bus_status, expect_read, fixture_id, write_all,
+    IncompleteCheck, READ_CHR, READ_END, RpcError, Vxi11Error, XdrReader, bus_status, expect_read, fixture_id, write_all,
 )
 
 
@@ -19,6 +20,47 @@ _WAIT = 3.0
 _QUIET = 0.25
 _MAX_RECORD = 4096
 _A, _B, _INTERFACE = b"A\0srq", b"B\0irq\xff", b"interface\0"
+_RQS = 0x40
+
+
+def _identity(core, lid, command):
+    write_all(core, lid, command, end=True)
+    error, reason, data = core.device_read(lid, 256, term_char=10, io_timeout_ms=1000)
+    if error == 15 and not data:
+        return b""
+    require_error(error, 0, "read instrument identity")
+    if not reason & (READ_END | READ_CHR):
+        raise AssertionError(f"Incomplete instrument identity: {data!r}")
+    return data.strip()
+
+
+def identify_srq_peers(p: P1Bench) -> tuple[list[str], tuple[str, bytes] | None]:
+    fixtures = []
+    hp_peer = None
+    for address in dict.fromkeys(p.addresses):
+        with p.peer(address) as link:
+            identity = _identity(p.core, link.lid, b"*IDN?\n")
+            if identity == fixture_id(address).strip():
+                write_all(p.core, link.lid, b"EOS\n", end=True)
+                write_all(p.core, link.lid, b"*IDN?\n", end=True)
+                expect_read(p.core, link.lid, 64, fixture_id(address), READ_END)
+                fixtures.append(address)
+                continue
+            fields = identity.upper().split(b",")
+            if len(fields) >= 2 and fields[0] == b"HEWLETT-PACKARD" and fields[1] in (b"66332A", b"6634B"):
+                model = fields[1]
+            else:
+                if not identity:
+                    identity = _identity(p.core, link.lid, b"*ID?\n")
+                if not re.fullmatch(rb"HP859[0-9][A-Z]?", identity.upper()):
+                    raise IncompleteCheck(f"{address}: unsupported SRQ instrument {identity!r}")
+                model = b"HP859"
+            if hp_peer is None:
+                hp_peer = address, model
+            p.logger.info(f"{address}: identified SRQ peer {identity.decode('ascii', errors='backslashreplace')}")
+    if not fixtures:
+        raise IncompleteCheck("Test 24 requires at least one ieee488_device firmware fixture")
+    return fixtures, hp_peer
 
 
 def _handle(record: bytes) -> bytes:
@@ -200,11 +242,12 @@ def _level(core, interface, expected):
         time.sleep(0.01)
 
 
-def _poll(core, lid, expected):
+def _poll(core, lid, expected, *, mask=0xff):
     error, stb = core.readstb(lid)
     require_error(error, 0, f"device_readstb link {lid}")
-    if stb != expected:
-        raise AssertionError(f"Serial poll link {lid}: expected {expected:#04x}, got {stb:#04x}")
+    if stb & mask != expected:
+        masked = f" under mask {mask:#04x}" if mask != 0xff else ""
+        raise AssertionError(f"Serial poll link {lid}: expected {expected:#04x}{masked}, got {stb:#04x}")
 
 
 def _enable(core, lid, handle, enabled=True):
@@ -217,9 +260,9 @@ def _raise(core, interface, lid):
 
 
 @contextmanager
-def _fixtures(p, count):
+def _fixtures(p, count, hp_peer=None):
     addresses = list({fixture_id(addr): addr for addr in p.addresses}.values())
-    if len(addresses) < count:
+    if len(addresses) + (hp_peer is not None) < count:
         raise IncompleteCheck(f"Requires {count} distinct addressed IEEE-488.1 fixtures")
     core = p.core
     with p.interface_link() as interface, ExitStack() as links, ExitStack() as reset:
@@ -235,6 +278,18 @@ def _fixtures(p, count):
             reset.callback(_restore, write_all, core, lid, b"*CLS\n", end=True)
             reset.callback(_restore, _enable, core, lid, b"", False)
             write_all(core, lid, b"*CLS\n", end=True)
+        if len(peers) < count and hp_peer is not None:
+            address, model = hp_peer
+            link = links.enter_context(p.peer(address))
+            lid = link.lid
+            # Use the same SRQ stimuli as the VISA SRQ tests, without resetting the instrument.
+            clear = (b"RQS 0\n", b"CLS\n") if model == b"HP859" else (b"*SRE 0\n", b"*CLS\n")
+            reset.callback(_restore, _enable, core, lid, b"", False)
+            for command in reversed(clear):
+                reset.callback(_restore, write_all, core, lid, command, end=True)
+            for command in clear:
+                write_all(core, lid, command, end=True)
+            peers.append((address, lid))
         _level(core, interface.lid, 0)
         yield interface.lid, peers
 
@@ -304,10 +359,21 @@ def _gates(p):
             rx.expect(_A)
 
 
-def _overlap(p):
+def _overlap(p, hp_peer=None):
     core = p.core
-    with _fixtures(p, 2) as (interface, peers), _endpoint(core) as endpoint, _channel(core, endpoint) as rx:
+    with _fixtures(p, 2, hp_peer) as (interface, peers), _endpoint(core) as endpoint, _channel(core, endpoint) as rx:
         (_, a), (address_b, b) = peers
+        hp_model = hp_peer[1] if hp_peer and address_b == hp_peer[0] else None
+        mask = _RQS if hp_model else 0xff
+        stimulus = b"SRQ\n"
+        if hp_model == b"HP859":
+            write_all(core, b, b"RQS 40\n", end=True)
+            stimulus = b"SRQ 8\n"
+        elif hp_model:
+            write_all(core, b, b"*ESE 254\n", end=True)
+            write_all(core, b, b"*SRE 32\n", end=True)
+            stimulus = b"bla\n"
+        _level(core, interface, 0)
         _enable(core, a, _A)
         _enable(core, b, _B)
         _enable(core, interface, _INTERFACE)
@@ -315,25 +381,32 @@ def _overlap(p):
         _raise(core, interface, a)
         rx.expect(_A, _B, _INTERFACE)  # One per enabled link, irrespective of order or requester.
         _enable(core, interface, _INTERFACE, False)
-        _poll(core, b, 0)
+        _poll(core, b, 0, mask=mask)
         _level(core, interface, 1)
-        write_all(core, b, b"SRQ\n", end=True)
+        write_all(core, b, stimulus, end=True)
         # Bus Status cannot distinguish a second requester on an already high line.
         # Allow its delayed request to mature, then poll only A and verify B held SRQ.
         rx.expect(quiet=_WAIT)
-        with _pending_id(core, address_b, b):
+        with nullcontext() if hp_model else _pending_id(core, address_b, b):
             _poll(core, a, 0x40)
             _level(core, interface, 1)
             _poll(core, a, 0)
-            _poll(core, b, 0x41)
+            _poll(core, b, _RQS if hp_model else 0x41, mask=mask)
             _level(core, interface, 0)
-            _poll(core, b, 0x01)
+            _poll(core, b, 0 if hp_model else 0x01, mask=mask)
         rx.expect()
         _enable(core, b, _B, False)
-        _raise(core, interface, b)
+        if hp_model == b"HP859":
+            write_all(core, b, b"CLS\n", end=True)
+            write_all(core, b, b"RQS 40\n", end=True)
+        elif hp_model:
+            write_all(core, b, b"*CLS\n", end=True)
+            write_all(core, b, b"*SRE 32\n", end=True)
+        write_all(core, b, stimulus, end=True)
+        _level(core, interface, 1)
         rx.expect(_A)
         _poll(core, a, 0)
-        _poll(core, b, 0x40)
+        _poll(core, b, _RQS, mask=mask)
         _level(core, interface, 0)
         rx.expect()
 
@@ -353,7 +426,7 @@ def _udp(p):
             rx.expect()
 
 
-def run_interrupt(p: P1Bench) -> None:
+def run_interrupt(p: P1Bench, hp_peer: tuple[str, bytes] | None = None) -> None:
     def interface_poll():
         with p.interface_link() as link:
             require_error(p.core.readstb(link.lid)[0], 8, "device_readstb(interface)")
@@ -362,7 +435,7 @@ def run_interrupt(p: P1Bench) -> None:
     p.case("VXI-11.2 B.4.17 interface-link poll rejection", interface_poll)
     p.case("VXI-11 B.6.31/VXI-11.2 B.4.16–17 full serial-poll byte and acknowledgement", lambda: _serial_poll(p))
     p.case("VXI-11.2 B.4.13–15 TCP SRQ enable/channel gates and exact handles", lambda: _gates(p))
-    p.case("VXI-11 B.6.110–111/VXI-11.2 B.4.13–16 two requesters and per-link counts", lambda: _overlap(p))
+    p.case("VXI-11 B.6.110–111/VXI-11.2 B.4.13–16 two requesters and per-link counts", lambda: _overlap(p, hp_peer))
     p.case("VXI-11 B.3.1/B.6.86 optional UDP interrupt transport", lambda: _udp(p))
     p.case("IEEE 488.2 §16.2.18 serial-poll and SRQ physical correlation", lambda: p.evidence(
         "interrupt.serial_poll_trace", "Correlate callback capture with SRQ edges (including overlap), "

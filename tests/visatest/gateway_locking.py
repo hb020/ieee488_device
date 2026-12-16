@@ -192,8 +192,14 @@ def _io_timeout(p: P1Bench, mode: str) -> None:
                 _not_early(start, 120, mode)
                 raise IncompleteCheck("Finite fixture delay ended before the server timeout; use a gated stall")
             require_error(error, 15, "delayed read")
-            if reason or not fixture_id(p.addresses[0]).startswith(data):
-                raise AssertionError(f"Read timeout: reason {reason}, unexpected partial data {data!r}")
+            expected = fixture_id(p.addresses[0])
+            problems = []
+            if reason:
+                problems.append(f"expected reason 0, got {reason} (0x{reason:08x})")
+            if not expected.startswith(data):
+                problems.append(f"returned {len(data)} bytes {data!r}, not a prefix of {expected!r}")
+            if problems:
+                raise AssertionError(f"Read timeout: {'; '.join(problems)}")
         else:
             # One long interbyte pause vs progress at intervals below the timeout.
             delay = 700 if mode == "stalled write" else 15

@@ -213,6 +213,27 @@ class XdrTests(unittest.TestCase):
 
 
 class RpcClientTests(unittest.TestCase):
+    def test_submit_logs_named_procedures_and_only_their_payload_at_debug_level(self):
+        sender, receiver = socket.socketpair()
+        with RpcClient(sender) as client, receiver:
+            receiver.settimeout(1)
+            arguments = bytes(range(256)) * 2
+            with self.assertLogs("gateway_rawrpc", level="DEBUG") as logs:
+                client.submit(100000, 2, 3, arguments)
+                client.submit(0x0607AF, 1, 20, b"\x00\x01")
+                client.submit(0x0607B0, 1, 1, b"\x00\x00\x00\x05")
+                client.submit(0x0607AF, 1, 0, b"")
+            with receiver.makefile("rb") as wire:
+                marker = wire.read(4)
+                size = struct.unpack(">I", marker)[0] & 0x7fffffff
+                self.assertEqual(wire.read(size)[40:], arguments)
+            self.assertEqual([record.getMessage() for record in logs.records], [
+                f"RPC TX Portmapper PMAPPROC_GETPORT (512 bytes): {arguments.hex()}",
+                "RPC TX VXI-11 Core DEVICE_ENABLE_SRQ (2 bytes): 0001",
+                "RPC TX VXI-11 Async DEVICE_ABORT (4 bytes): 00000005",
+                "RPC TX VXI-11 Core NULL (0 bytes): ",
+            ])
+
     def test_call_uses_record_marking_and_decodes_accepted_reply(self):
         server = socket.socket()
         server.bind(("127.0.0.1", 0))

@@ -106,7 +106,7 @@ class CoreWireTests(unittest.TestCase):
 
 class LockRecoveryTests(unittest.TestCase):
     def test_early_server_timeout_is_not_a_pass(self):
-        with patch("gateway_locking.time.monotonic_ns", return_value=299_999_999):
+        with patch("gateway_locking.time.monotonic_ns", return_value=279_999_999):
             with self.assertRaisesRegex(AssertionError, "requested 200"):
                 _not_early(100_000_000, 200, "lock")
             _not_early(99_999_999, 200, "lock")
@@ -193,6 +193,56 @@ class LockRecoveryTests(unittest.TestCase):
 
 
 class SelectionTests(unittest.TestCase):
+    def test_srq_peer_detection_only_uses_configured_addresses(self):
+        from gateway_interrupt import identify_srq_peers
+        from gateway_rawrpc import fixture_id
+
+        for replies, model in (
+            ([(0, 4, b"HEWLETT-PACKARD,66332A,0,A.01.03\n")], b"66332A"),
+            ([(0, 4, b"HEWLETT-PACKARD,6634B,0,A.01.04\n")], b"6634B"),
+            ([(15, 0, b""), (0, 2, b"HP8594E\n")], b"HP859"),
+        ):
+            with self.subTest(model=model):
+                p = Mock(addresses=["7", "5", "7"])
+                p.peer.side_effect = [nullcontext(Link(i, 1024, 4000)) for i in (7, 5)]
+                p.core.device_read.side_effect = replies + [(0, 4, fixture_id("5"))]
+                with patch("gateway_interrupt.write_all") as write, patch("gateway_interrupt.expect_read"):
+                    self.assertEqual(identify_srq_peers(p), (["5"], ("7", model)))
+                self.assertEqual([call.args[0] for call in p.peer.call_args_list], ["7", "5"])
+                self.assertNotIn(b"EOS\n", [call.args[2] for call in write.call_args_list if call.args[1] == 7])
+
+    def test_srq_peer_detection_rejects_unlisted_models(self):
+        from gateway_interrupt import identify_srq_peers
+
+        p = Mock(addresses=["7"])
+        p.peer.return_value = nullcontext(Link(7, 1024, 4000))
+        p.core.device_read.return_value = (0, 4, b"Keysight Technologies,34465A,0,1\n")
+        with patch("gateway_interrupt.write_all") as write, self.assertRaisesRegex(IncompleteCheck, "unsupported SRQ"):
+            identify_srq_peers(p)
+        write.assert_called_once_with(p.core, 7, b"*IDN?\n", end=True)
+
+    def test_srq_overlap_accepts_hp_status_bits_but_requires_rqs(self):
+        from gateway_interrupt import _overlap
+
+        for hp_status, passes in ((0x60, True), (0x20, False)):
+            with self.subTest(hp_status=hp_status):
+                p = Mock()
+                p.core.enable_srq.return_value = 0
+                p.core.readstb.side_effect = [(0, stb) for stb in (0x20, 0x40, 0, hp_status, 0x20, 0, 0x60)]
+                rx = Mock()
+                with patch("gateway_interrupt._fixtures", return_value=nullcontext((1, [("5", 5), ("7", 7)]))), \
+                        patch("gateway_interrupt._endpoint", return_value=nullcontext(None)), \
+                        patch("gateway_interrupt._channel", return_value=nullcontext(rx)), \
+                        patch("gateway_interrupt._level"), patch("gateway_interrupt.write_all") as write:
+                    if not passes:
+                        with self.assertRaisesRegex(AssertionError, "under mask 0x40"):
+                            _overlap(p, ("7", b"66332A"))
+                    else:
+                        _overlap(p, ("7", b"66332A"))
+                        self.assertEqual([c.args[2] for c in write.call_args_list if c.args[1] == 7], [
+                            b"*ESE 254\n", b"*SRE 32\n", b"bla\n", b"*CLS\n", b"*SRE 32\n", b"bla\n",
+                        ])
+
     def test_log_level_applies_to_gateway_helpers_and_visa(self):
         import run
 
@@ -312,7 +362,7 @@ class SelectionTests(unittest.TestCase):
             "9 SRQ callback - SRQ Event received for instrument 9876",
         ])
 
-    def test_log_file_redirects_runner_and_test_module_logs(self):
+    def test_log_file_overwrites_and_redirects_runner_and_test_module_logs(self):
         cli = Path(__file__).resolve().parents[1] / "visatest"
         with tempfile.TemporaryDirectory() as directory:
             log_file = Path(directory) / "visa.log"
@@ -328,7 +378,7 @@ class SelectionTests(unittest.TestCase):
             self.assertEqual(result.returncode, 1)
             self.assertEqual(result.stderr, "")
             contents = log_file.read_text(encoding="utf-8")
-            self.assertTrue(contents.startswith("Previous run\n"))
+            self.assertNotIn("Previous run", contents)
             self.assertIn(" - ERROR - - - Invalid instrument address format: invalid", contents)
             self.assertIn(" - ERROR - - - Invalid instrument addresses: invalid", contents)
 
@@ -419,14 +469,15 @@ class SelectionTests(unittest.TestCase):
             patches.enter_context(patch.object(adapter, "bus_status", side_effect=lambda core, lid, s: {8: 7, 5: 1, 2: 0}[s]))
             patches.enter_context(patch.object(adapter, "write_all"))
             patches.enter_context(patch.object(adapter, "expect_read"))
+            patches.enter_context(patch.object(adapter, "identify_srq_peers", side_effect=lambda p: (p.addresses, None)))
             patches.enter_context(patch.object(P1Bench, "link", lambda *a, **k: nullcontext(Link(3, 1024, 4000))))
             for n, name in enumerate(("run_control", "run_interrupt", "run_locking", "run_recovery"), 23):
-                def group(p, n=n):
+                def group(p, *_args, n=n):
                     calls.append(n)
                     p.case("sample", lambda: None)
                 patches.enter_context(patch.object(adapter, name, group))
             patches.enter_context(patch.object(adapter, "run_gateway_rawrpc", side_effect=lambda *a: calls.append(27) or True))
-            selections = [(["0"], [23, 24, 25, 26, 27]), (["27", "23"], [23, 27])]
+            selections = [(["0"], [23, 24, 25, 26, 27]), (["23", "27"], [23, 27]), (["27", "23"], [23, 27])]
             for selection, expected in selections + [([str(n)], [n]) for n in range(23, 28)]:
                 calls.clear()
                 with patch("sys.argv", ["visatest", "--gateway-isolated-bus", "-a", "5", "-T", *selection]), \

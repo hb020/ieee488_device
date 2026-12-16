@@ -10,16 +10,13 @@ from gateway_interrupt import _accept, _endpoint, expect_stream_closed
 from gateway_locking import LOCK_AWARE, _lock_request, _lock_response, _not_early, cleared_peer, partial_read_timeout
 from gateway_p1_common import P1Bench, require_error
 from gateway_rawrpc import (
-    DOCMD_BUS_STATUS, DOCMD_SEND_COMMAND, VXI11_CORE_PROGRAM, IncompleteCheck, RpcAcceptError, RpcClient,
+    DOCMD_BUS_STATUS, DOCMD_SEND_COMMAND, VXI11_ASYNC_PROGRAM, VXI11_CORE_PROGRAM, IncompleteCheck, RpcAcceptError, RpcClient,
     Vxi11Core, XdrReader, XdrWriter, bus_status, expect_read, fixture_id, send_interface_commands, write_all,
     decode_error,
 )
 
-ASYNC_PROGRAM = 0x0607B0
-
-
 def _abort(client: RpcClient, lid: int) -> int:
-    return decode_error(client.call(ASYNC_PROGRAM, 1, 1, struct.pack(">i", lid)))
+    return decode_error(client.call(VXI11_ASYNC_PROGRAM, 1, 1, struct.pack(">i", lid)))
 
 
 def _invalid_links(p: P1Bench) -> None:
