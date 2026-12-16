@@ -226,7 +226,7 @@ To run the gateway unit tests without hardware, use `python3 -m unittest discove
 
 ## Status
 
-The device is pretty feature complete, works well behind on multiple controllers, and has a rather complete test suite. I will however need to move to faster device hardware if I want to be able to use it when there are other devices on the bus.
+The device is pretty feature complete, works well behind on multiple controllers, and has a rather complete test suite that works independently, or with the `tests/visatest` suite.
 
 ### Working
 
@@ -246,7 +246,7 @@ The device is pretty feature complete, works well behind on multiple controllers
 
 #### ATmega4809
 
-HW: Kofotronic PoE Ethernet GPIB adapter
+Hardware: Kofotronic PoE Ethernet GPIB adapter
 
 Timing is not compliant, but can be used when alone on the bus.
 
@@ -258,7 +258,9 @@ Timing is not compliant, but can be used when alone on the bus.
 
 #### Teensy 4.1
 
-Timing is under investigation, but early measurements show most t2 situations to be compliant. The device can be used together with other devices on the bus. 
+Hardware: custom (in this repo)
+
+Timing is under investigation, but early measurements show most t2 situations to be compliant. The device has passed all tests so far with other active devices on the bus. 
 
 A Kicad schema and board are in this repo. It uses SN75160 and SN75162 drivers, plus level shifters, making it fully HW compatible and level shift safe. The delay introduced by the SN75162 + TXS0108E is only about 15 ns, inbound and outbound, aleviating worries about potential slow behaviour of the drivers.
 
@@ -266,9 +268,11 @@ A Kicad schema and board are in this repo. It uses SN75160 and SN75162 drivers, 
 ### TODO
 
 - Test cases to add/complete:
-  - concurrent gateway access
-- In some cases, on very large reads, when using NI-VISA and my custom gateway, I need to set `inst.chunk_size = ...`, whereas on E5810A I do not need that. You can automatically adapt the chunk size to be bigger than the expected data, via the `--auto-chunk-size` command line parameter to the test script.
-- Allow it to support multiple addresses, and have independent SCPI handlers. That risks being messy though, since the state machine is geared towards a single address, especially around the SPAS state and the SRQ message handling.
+  - concurrent gateways
+  - secondary addresses
+  - ppoll
+- In some cases, on very large reads, when using NI-VISA and my own custom gateway (not public yet), I need to set `inst.chunk_size = ...`, whereas on E5810A I do not need that. You can automatically adapt the chunk size to be bigger than the expected data, via the `--auto-chunk-size` command line parameter to the test script.
+- Maybe: Allow it to support multiple addresses, and have independent SCPI handlers. That risks being messy though, since the state machine is geared towards a single address, especially around the SPAS state and the SRQ message handling.
 - Add support for parallel polling control commands to the device
   - `*IST?` Individual Status Query?
   - `*PRE` Parallel Poll Register Enable Command
@@ -346,13 +350,6 @@ The polling implementation is non-blocking, and the code in the loop MUST be non
 - GPIO edge interrupts
 - translate the FSM into an FPGA/peripheral implementation
 
-A basic interrupt mechanism is in place on ATN.
-It assumes that on parallel polling, the EOI line is asserted at the same time as the ATN line. Which may not be the case everywhere....
-
-The mechanism needed for syncing between the ISR and the main code is affected by 8 bit Arduino limitations: `#include <stdatomic.h>` is not supported (yet). Therefore, I use `volatile`, `#include <util/atomic.h>` and `ATOMIC_BLOCK(ATOMIC_RESTORESTATE) { .... }`.
-
-If you want to move to a better chain, you WILL want to use 'real' atomic variables.
-
 ## Important conformance notes
 
 - §5.7 requires an unsupported/inapplicable command byte to be handshaken and otherwise ignored. The AH machine does this.
@@ -362,8 +359,6 @@ If you want to move to a better chain, you WILL want to use 'real' atomic variab
 - `TCT` is recognized but ignored because the Controller capability is excluded.
 
 ## IEEE-488.1 SCPI test commands
-
-> This is WIP
 
 The built-in SCPI interpreter is a basic interpreter, meant only for IEEE-488.1 compliance tests for both gateways and client software. It does not support command chaining, and does not support the full mandatory IEEE-488.2 command set.
 
