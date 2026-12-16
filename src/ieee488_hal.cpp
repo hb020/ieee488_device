@@ -108,8 +108,28 @@ bool hal_init(void) {
   return true;
 }
 
+FASTRUN static void bus_gpio_isr(void) {
+  const uint32_t edges = GPIO6_ISR & (ATN_BITMASK | EOI_BITMASK);
+  if (edges) {
+    GPIO6_ISR = edges;
+    if ((edges & ATN_BITMASK) && !ieee488_device.last_atn &&
+        (GPIO6_PSR & (ATN_BITMASK | EOI_BITMASK)) == EOI_BITMASK) {
+      ATN_ACCEPTOR_PREPARE();
+      ieee488_finish_atn_assertion();
+    } else {
+      // EOI low may be IDY or our own outgoing END; let the protocol distinguish them.
+      ieee488_handle_atn_interrupt();
+    }
+  }
+  asm volatile("dsb" ::: "memory");
+}
+
 void hal_enable_bus_interrupts(void) {
   attachInterrupt(ATN_PIN, ieee488_handle_atn_interrupt, CHANGE);
   attachInterrupt(EOI_PIN, ieee488_handle_atn_interrupt, CHANGE);
+  // With interrupts still masked by the caller, replace Teensy's shared dispatcher.
+  // ATN and EOI must remain the only GPIO6-9 interrupt users.
+  attachInterruptVector(IRQ_GPIO6789, bus_gpio_isr);
+  NVIC_SET_PRIORITY(IRQ_GPIO6789, 0);
 }
 #endif // teensy41

@@ -207,7 +207,7 @@ def _io_timeout(p: P1Bench, mode: str) -> None:
             require_error(error, 15, mode)
             if not 0 <= count < len(payload):
                 raise AssertionError(f"Write timeout reported an impossible partial size: {count}")
-            p.logger.info("%s: RPC accepted %d/%d bytes", mode, count, len(payload))
+            p.logger.info(f"{mode}: RPC accepted {count:d}/{len(payload):d} bytes")
         _not_early(start, 120, mode)
         if mode == "progressing write":
             if not count:

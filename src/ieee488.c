@@ -57,17 +57,13 @@ static inline void update_service_request(void) {
     }
 }
 
-/* ATN changes affect T/L and SH/AH (t2); IDY can end on either bus edge (t5). */
-static inline void update_bus_role(bool refresh_poll) {
-    const bool atn = ATN_IS_ASSERTED();
-    const bool atn_changed = atn != ieee488_device.last_atn;
-    // Do not sample our outgoing END assertion as an incoming identify.
-    if (atn_changed && atn && ieee488_is_talker()) EOI_RELEASE();
-    const bool idy = atn && EOI_IS_ASSERTED();
+static inline void apply_bus_role(bool atn, bool atn_changed, bool idy,
+                                  bool refresh_poll, bool acceptor_prepared) {
     const bool poll_active = idy && ieee488_device.pp_configured;
     const bool role_changed = atn_changed || idy != ieee488_device.last_idy ||
                               poll_active != (ieee488_device.pp == IEEE488_PP_PPAS);
 
+    if (!acceptor_prepared && atn && !idy && role_changed) ATN_ACCEPTOR_PREPARE();
     ieee488_device.pp = poll_active ? IEEE488_PP_PPAS :
                         (ieee488_device.pp_configured ? IEEE488_PP_PPSS : IEEE488_PP_PPIS);
     if (!role_changed && !(refresh_poll && poll_active)) return;
@@ -93,6 +89,16 @@ static inline void update_bus_role(bool refresh_poll) {
     ieee488_device.last_atn = atn;
     ieee488_device.last_idy = idy;
     ieee488_device.restart_loop = true;
+}
+
+/* ATN changes affect T/L and SH/AH (t2); IDY can end on either bus edge (t5). */
+static inline void update_bus_role(bool refresh_poll) {
+    const bool atn = ATN_IS_ASSERTED();
+    const bool atn_changed = atn != ieee488_device.last_atn;
+    // Do not sample our outgoing END assertion as an incoming identify.
+    if (atn_changed && atn && ieee488_is_talker()) EOI_RELEASE();
+    const bool idy = atn && EOI_IS_ASSERTED();
+    apply_bus_role(atn, atn_changed, idy, refresh_poll, false);
 }
 
 static inline void configure_parallel_poll(bool enable, uint8_t line, bool sense) {
@@ -601,6 +607,10 @@ static void source(void) {
 
 void ieee488_handle_atn_interrupt(void) {
     update_bus_role(false);
+}
+
+void ieee488_finish_atn_assertion(void) {
+    apply_bus_role(true, true, false, false, true);
 }
 
 /** @brief Poll the IEEE 488 device states, and act upon them

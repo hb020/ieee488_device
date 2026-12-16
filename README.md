@@ -51,7 +51,7 @@ usage: python3 visatest [-h] [-t {vxi11,hislip,socket,gateway}] [-p PORT]
                         [--gateway-console ADDRESS=ASRL_RESOURCE]
                         [--gateway-peer-server HOST] [--gateway-evidence JSON]
                         [--gateway-run-id GATEWAY_RUN_ID]
-                        [-L {DEBUG,INFO,WARNING,ERROR,CRITICAL}]
+                        [-L {DEBUG,INFO,WARNING,ERROR,CRITICAL}] [-o FILE]
                         [--discover [id]] [--info] [--attributes]
                         [device_ip]
 
@@ -128,12 +128,16 @@ options:
   --gateway-run-id GATEWAY_RUN_ID
                         Required with --gateway-evidence for tests 23–26: use the run ID from the manifest.
   -L, --log-level {DEBUG,INFO,WARNING,ERROR,CRITICAL}
-                        Set logging verbosity for all tests, discovery and attribute queries.
+                        Set logging verbosity for the runner, test modules and VISA backends. Default: INFO.
+  -o, --log-file FILE   Append log messages to FILE instead of logging to the console.
   --discover [id]       Discover VISA devices and exit without running numbered tests. Uses --log-level and --visa-provider.
                         Specify 'id' to also query *IDN?; this may disturb older devices.
   --info                Show available VISA providers and exit without running numbered tests (equivalent to pyvisa-info).
   --attributes          Show VISA instrument attributes and exit without running numbered tests. Uses the VISA connection options.
 ```
+
+Console and file logs use `timestamp - level - test number and title - message`.
+Messages outside a numbered test use `-` in the test field.
 
 Protocol tests 20–22 are opt-in, and use `--protocol-gpib` with a local VISA
 `GPIB::INTFC` resource whose controller supports raw command and data
@@ -197,7 +201,7 @@ To run the gateway unit tests without hardware, use `python3 -m unittest discove
 
 The device is pretty feature complete, works well behind on multiple controllers, and has a rather complete test suite. I will however need to move to faster device hardware if I want to be able to use it when there are other devices on the bus.
 
-Working:
+### Working
 
 - extended addressing
 - serial poll
@@ -211,22 +215,31 @@ Working:
 - control over bus timing (T1 and T3)
 - serial interface for debugging and configuration
 
-- available for ATmega4809 and Teensy 4.1
+- available for *ATmega4809* and *Teensy 4.1*
 
-Not compliant:
+#### ATmega4809
 
-- timing on an ATmega4809.
-  - The fastest I can get is about 3 µs for t2 or t5, while it should be 200ns. (but what do you expect on a 16/20 MHz device...)
-  - None of my gateways have problems with it, PROVIDED there are no other devices on the bus.
-  - When other devices are on the bus, things break: others will have finished the handshake before I can even start it. Hence: I'm missing commands.
-  - A faster CPU, or elaborated CCL, is required.
-  - Interrupt handling on DAV (fetching commands) might be a possible protection against missing commands, but it is unlikely to succeed, since I'd need below 1 µs handling.
-- timing on teensy to be measured still, but alone on the bus it works.
+HW: Kofotronic PoE Ethernet GPIB adapter
+
+Timing is not compliant.
+
+- The fastest I can get is about 3 µs for t2 or t5, while it should be 200ns. (but what do you expect on a 16/20 MHz device...)
+- None of my gateways have problems with it, PROVIDED there are no other devices on the bus.
+- When other devices are on the bus, things break: others will have finished the handshake before I can even start it. Hence: I'm missing commands.
+- A faster CPU, or elaborated CCL, is required.
+- Interrupt handling on DAV (fetching commands) might be a possible protection against missing commands, but it is unlikely to succeed, since I'd need below 1 µs handling.
+
+#### Teensy 4.1
+
+Timing is under investigation, but early measurements show most t2 situations to be compliant. The device can be used together with other devices on the bus. 
+
+A Kicad schema and board are in this repo. It uses SN75160 and SN75162 drivers, plus level shifters, making it fully HW compatible and level shift safe. The delay introduced by the SN75162 + TXS0108E is only about 15 ns, inbound and outbound, aleviating worries about potential slow behaviour of the drivers.
+
 
 ### TODO
 
-- Test cases to add:
-  - concurrent access
+- Test cases to add/complete:
+  - concurrent gateway access
 - In some cases, on very large reads, when using NI-VISA and my custom gateway, I need to set `inst.chunk_size = ...`, whereas on E5810A I do not need that. You can automatically adapt the chunk size to be bigger than the expected data, via the `--auto-chunk-size` command line parameter to the test script.
 - Allow it to support multiple addresses, and have independent SCPI handlers. That risks being messy though, since the state machine is geared towards a single address, especially around the SPAS state and the SRQ message handling.
 - Add support for parallel polling control commands to the device

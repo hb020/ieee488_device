@@ -133,7 +133,7 @@ def _run_interface_io_checks(
         # Select the intended talker: its queued identity must still be intact.
         send_interface_commands(core, lid, talker)
         expect_read(core, lid, 64, fixture_id(address), READ_END)
-        logger.info("PASS: interface-link data write/read mapping for peer %s", address)
+        logger.info(f"PASS: interface-link data write/read mapping for peer {address}")
 
 
 def _check_link_capacity(core: Vxi11Core, host: str, interface: str, logger: logging.Logger) -> None:
@@ -147,10 +147,10 @@ def _check_link_capacity(core: Vxi11Core, host: str, interface: str, logger: log
             except Vxi11Error as exc:
                 if exc.error != 9 or i < MIN_INTERFACE_LINKS:
                     raise
-                logger.info("PASS: create_link returned out-of-resources at %d live links", i)
+                logger.info(f"PASS: create_link returned out-of-resources at {i:d} live links")
                 break
         else:
-            logger.info("Exhaustion not observed within the %d-link probe limit", LINK_PROBE_LIMIT)
+            logger.info(f"Exhaustion not observed within the {LINK_PROBE_LIMIT:d}-link probe limit")
         ids = {link.lid for link in links}
         if len(ids) != len(links):
             raise AssertionError(f"Expected {len(links)} distinct link IDs, got {len(ids)}")
@@ -182,13 +182,13 @@ def _check_link_capacity(core: Vxi11Core, host: str, interface: str, logger: log
                     raise AssertionError("Could not destroy the link from the second core connection")
         finally:
             other_core.close()
-        logger.info("PASS: at least %d usable interface links; slot reusable across connections", MIN_INTERFACE_LINKS)
+        logger.info(f"PASS: at least {MIN_INTERFACE_LINKS:d} usable interface links; slot reusable across connections")
     finally:
         destroy_failures: list[tuple[int, int]] = []
         for link in links:
             error = core.destroy_link(link.lid)
             if error:
-                logger.error("destroy_link(%d) returned VXI-11 error %d", link.lid, error)
+                logger.error(f"destroy_link({link.lid:d}) returned VXI-11 error {error:d}")
                 destroy_failures.append((link.lid, error))
         if destroy_failures:
             raise AssertionError(f"Could not destroy active interface links: {destroy_failures}")
@@ -353,7 +353,7 @@ def _check_read_reasons(core: Vxi11Core, lid: int, logger: logging.Logger) -> No
     if fragmented:
         logger.info("PASS: continued a zero-reason read without losing or duplicating data")
     else:
-        logger.info("Full-response-buffer termination not observed with a %d-byte stream", len(expected))
+        logger.info(f"Full-response-buffer termination not observed with a {len(expected):d}-byte stream")
 
 
 def _run_device_link_io_checks(core: Vxi11Core, interface: str, addresses: list[str], logger: logging.Logger) -> None:
@@ -397,7 +397,7 @@ def _run_device_link_io_checks(core: Vxi11Core, interface: str, addresses: list[
             expect_read(core, link.lid, 256, identity[1:], READ_END)
             _check_write_limits(core, link)
             _check_read_reasons(core, link.lid, logger)
-            logger.info("PASS: device link %s routes I/O, split writes, END, and binary payloads", device)
+            logger.info(f"PASS: device link {device} routes I/O, split writes, END, and binary payloads")
         finally:
             error = core.destroy_link(link.lid)
             if error:
@@ -457,15 +457,15 @@ def run_gateway_rawrpc(
                     "Pass Control address overlaps a test-device address; choose a separate controller address"
                 )
         core = Vxi11Core(host, DEFAULT_TIMEOUT_MS / 1000)
-        logger.info("Connected to VXI-11 core RPC service on %s", host)
+        logger.info(f"Connected to VXI-11 core RPC service on {host}")
         _check_interface_names(core, interface)
         _run_device_link_io_checks(core, interface, addresses, logger)
         _run_interface_link_tests(core, host, interface, addresses, pass_control_address, logger)
     except IncompleteCheck as exc:
-        logger.error("INCOMPLETE: VXI-11.2 gateway P0 checks: %s", exc)
+        logger.error(f"INCOMPLETE: VXI-11.2 gateway P0 checks: {exc}")
         return False
     except (AssertionError, OSError, RpcError, ValueError, Vxi11Error, struct.error) as exc:
-        logger.error("FAIL: VXI-11.2 gateway P0 checks: %s", exc)
+        logger.error(f"FAIL: VXI-11.2 gateway P0 checks: {exc}")
         return False
     finally:
         if core is not None:

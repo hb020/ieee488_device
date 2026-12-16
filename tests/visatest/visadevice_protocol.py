@@ -124,7 +124,7 @@ class visadevice_protocol(visadevice_base):
                 reason = "requires --protocol-gpib" if not interface else (
                     "requires --protocol-console" if test == 0 else "requires a secondary address"
                 )
-                self.logger.info("%s (%s): skipped (%s)", name, address, reason)
+                self.logger.info(f"{name} ({address}): skipped ({reason})")
                 self.skipped += 1
                 continue
 
@@ -154,9 +154,9 @@ class visadevice_protocol(visadevice_base):
                         bus.control_ren(RENLineOperation.deassert)
                         bus.send_ifc()
             except (ValueError, VisaIOError) as exc:
-                self.logger.error("%s (%s): FAILED: %s", name, address, exc)
+                self.logger.error(f"{name} ({address}): FAILED: {exc}")
                 self.failed += 1
             else:
-                self.logger.info("%s (%s): OK", name, address)
+                self.logger.info(f"{name} ({address}): OK")
                 self.succeeded += 1
         return self.failed == 0

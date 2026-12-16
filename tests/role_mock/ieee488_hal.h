@@ -5,6 +5,7 @@
 
 extern uint8_t input_lines, output_lines, input_data, output_data;
 extern bool te;
+extern unsigned int atn_acceptor_preparations;
 
 #define LINE(line) (1u << IEEE488_##line)
 #define ASSERTED(line) ((input_lines | output_lines) & LINE(line))
@@ -26,6 +27,11 @@ extern bool te;
 #define NRFD_RELEASE() (output_lines &= ~LINE(NRFD))
 #define NDAC_RELEASE() (output_lines &= ~LINE(NDAC))
 #define SRQ_RELEASE() (output_lines &= ~LINE(SRQ))
+#define ATN_ACCEPTOR_PREPARE() { \
+    ++atn_acceptor_preparations; \
+    output_lines &= ~(LINE(DAV) | LINE(EOI)); \
+    output_lines |= LINE(NRFD) | LINE(NDAC); \
+}
 #define TIME_US() 0u
 
 uint8_t READ_DIO(void);

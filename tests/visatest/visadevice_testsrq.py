@@ -1,4 +1,5 @@
-from typing import Optional
+from contextvars import copy_context
+from typing import Any, Callable, Optional
 import sys
 import os
 from time import sleep
@@ -14,21 +15,18 @@ EVENT_MECH = pyvisa.constants.EventMechanism.handler
 
 SRQ_WAIT_TIME = 2.0 # seconds to wait for SRQ to be received, after emitting it
 
-#region Logging setup
-# Configure logging, and set global log level (for pyvisa etc)
-LOG_LEVEL = logging.INFO # DEBUG, INFO, WARNING, ERROR, CRITICAL
-
-logging.basicConfig(
-    level=LOG_LEVEL,
-    format='%(asctime)s - %(levelname)s - %(name)s - %(message)s',
-    handlers=[logging.StreamHandler()]
-)
 logger = logging.getLogger(__name__)
-# Set log level for this module
-logger.setLevel(LOG_LEVEL)
-#endregion  
 
 srq_called = {}
+
+def _contextualize_handler(callback: Callable[..., Any]) -> Callable[..., Any]:
+    context = copy_context()
+
+    def contextual_handler(*args: Any, **kwargs: Any) -> Any:
+        return context.copy().run(callback, *args, **kwargs)
+
+    return contextual_handler
+
 
 def handle_event(resource, event, srq_user_handle):
     global srq_called
@@ -60,37 +58,36 @@ class visadevice_testsrq(visadevice_base.visadevice_base):
         self.failed = 0
         self.skipped = 0
         ok = True
-        testname = f"Test \"{self.testmethods()[test]}\""
-        # self.logger.info(f"{testname}: Start")  # no need to log, the individual tests will log their own start and end
+        # self.logger.info(f"Start")  # no need to log, the individual tests will log their own start and end
         if (test == 0):
-            if not self._test_individual_srqs(early_enable=True, nr_runs=1, testname=testname, test=test):
+            if not self._test_individual_srqs(early_enable=True, nr_runs=1, test=test):
                 ok = False
         if (test == 1):
-            if not self._test_individual_srqs(early_enable=False, nr_runs=1, testname=testname, test=test):
+            if not self._test_individual_srqs(early_enable=False, nr_runs=1, test=test):
                 ok = False
         if (test == 2):
-            if not self._test_individual_srqs(early_enable=True, nr_runs=10, testname=testname, test=test):
+            if not self._test_individual_srqs(early_enable=True, nr_runs=10, test=test):
                 ok = False
         if (test == 3):
-            if not self._test_one_emitting_srq(testname=testname, test=test):
+            if not self._test_one_emitting_srq(test=test):
                 ok = False
         if (test == 4):
-            if not self._test_multiple_emitting_srq(testname=testname, test=test):
+            if not self._test_multiple_emitting_srq(test=test):
                 ok = False
         
         if (self.failed == 0):
             if self.skipped == 0:
-                self.logger.info(f"{testname}: OK")
+                self.logger.info(f"OK")
             else:
                 if self.succeeded == 0:
-                    self.logger.info(f"{testname}: SKIPPED")
+                    self.logger.info(f"SKIPPED")
                 else:
-                    self.logger.info(f"{testname}: OK, but {self.skipped} instruments were skipped")
+                    self.logger.info(f"OK, but {self.skipped} instruments were skipped")
         else:
-            self.logger.error(f"{testname}: FAILED")
+            self.logger.error(f"FAILED")
         return ok
     
-    def test_instrument(self, inst_nr: int, context: dict, test: int, testname: str) -> bool:
+    def test_instrument(self, inst_nr: int, context: dict, test: int) -> bool:
         return False  # Not used, we override run() instead
         
     def prepare_instrument_context(self) -> None:
@@ -240,7 +237,7 @@ class visadevice_testsrq(visadevice_base.visadevice_base):
         
         event_type = pyvisa.constants.EventType.service_request
         event_mech = EVENT_MECH
-        srq_event_handler = inst.wrap_handler(handle_event)
+        srq_event_handler = inst.wrap_handler(_contextualize_handler(handle_event))
         srq_user_handle = inst.install_handler(event_type, srq_event_handler, inst_nr)
         self.srq_event_handler[inst_nr] = srq_event_handler
         self.user_handle[inst_nr] = srq_user_handle
@@ -285,7 +282,7 @@ class visadevice_testsrq(visadevice_base.visadevice_base):
                 return True
         return True
 
-    def _check_if_had_srq(self, inst_nr: int, expected_SRQ: bool, expected_calls: int, testname: str, context: dict) -> tuple[bool, bool, int]:
+    def _check_if_had_srq(self, inst_nr: int, expected_SRQ: bool, expected_calls: int, context: dict) -> tuple[bool, bool, int]:
         global srq_called
         # Return values: test failed, had SRQ in STB, number of times handler called
         inst = context["inst"]
@@ -299,16 +296,16 @@ class visadevice_testsrq(visadevice_base.visadevice_base):
         stb1_has_srq = stb1 & 0x40
         stb2_has_srq = stb2 & 0x40
         if expected_SRQ and stb1_has_srq == 0:
-            self.logger.error(f"{testname}: STB did not have SRQ bit set on {resource_name}, returned STB=0x{stb1:02X}")
+            self.logger.error(f"STB did not have SRQ bit set on {resource_name}, returned STB=0x{stb1:02X}")
             return False, stb1_has_srq != 0, called_nr
         if expected_calls >= 0 and called_nr != expected_calls:
-            self.logger.error(f"{testname}: SRQ received {called_nr} times for {resource_name}, expected {expected_calls} times")
+            self.logger.error(f"SRQ received {called_nr} times for {resource_name}, expected {expected_calls} times")
             return False, stb1_has_srq != 0, called_nr
         if not expected_SRQ and stb1_has_srq != 0:
-            self.logger.error(f"{testname}: STB had SRQ bit set on {resource_name}, returned STB=0x{stb1:02X}")
+            self.logger.error(f"STB had SRQ bit set on {resource_name}, returned STB=0x{stb1:02X}")
             return False, stb1_has_srq != 0, called_nr    
         if stb2_has_srq != 0:
-            self.logger.error(f"{testname}: STB still has SRQ bit set after reading STB from {resource_name}, returned STB=0x{stb2:02X}")
+            self.logger.error(f"STB still has SRQ bit set after reading STB from {resource_name}, returned STB=0x{stb2:02X}")
             return False, stb1_has_srq != 0, called_nr
         return True, stb1_has_srq != 0, called_nr
 
@@ -317,10 +314,10 @@ class visadevice_testsrq(visadevice_base.visadevice_base):
     ###############################################################################################
     
     # Test SRQ handling for a range of instruments on the bus, one after the other
-    def _test_individual_srqs(self, early_enable: bool, nr_runs: int, testname: str, test: int) -> bool:
+    def _test_individual_srqs(self, early_enable: bool, nr_runs: int, test: int) -> bool:
         retvalue = True
                 
-        global_testname = f"{testname} for {len(self._inst_contexts)} instrument{'s' if len(self._inst_contexts) != 1 else ''}"
+        global_testname = f"for {len(self._inst_contexts)} instrument{'s' if len(self._inst_contexts) != 1 else ''}"
         self.logger.info(f"{global_testname}: Starting")
         
         self.prepare_instrument_context()
@@ -329,43 +326,43 @@ class visadevice_testsrq(visadevice_base.visadevice_base):
             
             this_instrument_ok = True
             resource_name = context["resource_name"]
-            r, reason = self.open_instrument(inst_nr, testname, test)
+            r, reason = self.open_instrument(inst_nr, test)
             if r > 0:
-                self.logger.error(f"{testname}: Failed to open {resource_name}: {reason}")
+                self.logger.error(f"Failed to open {resource_name}: {reason}")
                 self.failed += 1
                 continue
             elif r < 0:
-                self.logger.warning(f"{testname}: Skipping {resource_name}: {reason}")
+                self.logger.warning(f"Skipping {resource_name}: {reason}")
                 self.skipped += 1
                 continue
 
             if this_instrument_ok:
                 if not self._prepare_to_listen_for_srq(inst_nr, context):
-                    self.logger.error(f"{testname}: Failed to prepare for SRQ listening for {resource_name}")
+                    self.logger.error(f"Failed to prepare for SRQ listening for {resource_name}")
                     this_instrument_ok = False
                     
             for run in range(nr_runs):
                 if this_instrument_ok:
                     if early_enable and run == 0:
                         if not self._enable_listen_for_srq(inst_nr, context):
-                            self.logger.error(f"{testname}: Failed to enable SRQ listening for {resource_name}")
+                            self.logger.error(f"Failed to enable SRQ listening for {resource_name}")
                             this_instrument_ok = False
                 if this_instrument_ok:
                     if not self._emit_srq(inst_nr, context):
-                        self.logger.error(f"{testname}: Failed to emit SRQ for {resource_name}")
+                        self.logger.error(f"Failed to emit SRQ for {resource_name}")
                         this_instrument_ok = False
                 if this_instrument_ok:
                     if not early_enable and run == 0:
                         if not self._enable_listen_for_srq(inst_nr, context):
-                            self.logger.error(f"{testname}: Failed to enable SRQ listening for {resource_name}")
+                            self.logger.error(f"Failed to enable SRQ listening for {resource_name}")
                             this_instrument_ok = False
                 if this_instrument_ok:
                     if not self._wait_srq_for_instr(inst_nr, context):
-                        self.logger.error(f"{testname}: Failed to wait for SRQ for {resource_name}")
+                        self.logger.error(f"Failed to wait for SRQ for {resource_name}")
                         this_instrument_ok = False
                         
                 if this_instrument_ok:
-                    this_instrument_ok, _, _ = self._check_if_had_srq(inst_nr, True, run + 1, testname, context)
+                    this_instrument_ok, _, _ = self._check_if_had_srq(inst_nr, True, run + 1, context)
                     
                 if this_instrument_ok:
                     # flush error queue, so that the next run will not see the previous SRQ
@@ -381,7 +378,7 @@ class visadevice_testsrq(visadevice_base.visadevice_base):
                     
             self.close_instrument(inst_nr)
             if this_instrument_ok:
-                self.logger.info(f"{testname}: {resource_name} is OK")
+                self.logger.info(f"{resource_name} is OK")
                 self.succeeded += 1
             else:
                 self.failed += 1
@@ -390,18 +387,18 @@ class visadevice_testsrq(visadevice_base.visadevice_base):
 
     # Test SRQ handling for a single emitting instrument on the bus, while other instruments are present on the bus, 
     # listening for events, but not emitting SRQ
-    def _test_one_emitting_srq(self, testname: str, test: int) -> bool:
+    def _test_one_emitting_srq(self, test: int) -> bool:
         test_instrument = 1  # first one, the list is 1 based, not 0 based
         # This counts as 1 test, so the skipped/failed/succeeded counters are set to 1, not incremented for each instrument
         
         if (len(self._inst_contexts) < 2):
-            self.logger.warning(f"{testname}: Skipping: Only one instrument on the test, cannot test multiple listeners")
+            self.logger.warning(f"Skipping: Only one instrument on the test, cannot test multiple listeners")
             self.skipped = 1
             return True
         
         retvalue = True
         
-        global_testname = f"{testname} for {len(self._inst_contexts)} instruments"
+        global_testname = f"for {len(self._inst_contexts)} instruments"
         self.logger.info(f"{global_testname}: Starting")
         
         self.prepare_instrument_context()
@@ -412,36 +409,36 @@ class visadevice_testsrq(visadevice_base.visadevice_base):
             
             this_instrument_ok = True
             resource_name = context["resource_name"]
-            r, reason = self.open_instrument(inst_nr, testname, test)
+            r, reason = self.open_instrument(inst_nr, test)
             if r > 0:
-                self.logger.error(f"{testname}: Failed to open {resource_name}: {reason}")
+                self.logger.error(f"Failed to open {resource_name}: {reason}")
                 self.failed = 1
                 continue
             elif r < 0:
-                self.logger.warning(f"{testname}: Skipping {resource_name}: {reason}")
+                self.logger.warning(f"Skipping {resource_name}: {reason}")
                 self.skipped = 1
                 continue
 
             if this_instrument_ok:
                 if not self._prepare_to_listen_for_srq(inst_nr, context):
-                    self.logger.error(f"{testname}: Failed to prepare for SRQ listening for {resource_name}")
+                    self.logger.error(f"Failed to prepare for SRQ listening for {resource_name}")
                     this_instrument_ok = False
             if this_instrument_ok:
                 if not self._enable_listen_for_srq(inst_nr, context):
-                    self.logger.error(f"{testname}: Failed to enable SRQ listening for {resource_name}")
+                    self.logger.error(f"Failed to enable SRQ listening for {resource_name}")
                     this_instrument_ok = False
             if not this_instrument_ok:
                 self.failed = 1
         
         # any skipped: the test cannot continue
         if self.skipped:
-            self.logger.warning(f"{testname}: Skipping the entire test because one or more instruments were skipped")
+            self.logger.warning(f"Skipping the entire test because one or more instruments were skipped")
                 
         # only 1 emitting instrument, the others are just listening
         if self.failed == 0 and self.skipped == 0:
             resource_name = testcontext["resource_name"]
             if not self._emit_srq(test_instrument, testcontext):
-                self.logger.error(f"{testname}: Failed to emit SRQ for {resource_name}")
+                self.logger.error(f"Failed to emit SRQ for {resource_name}")
                 self.failed = 1
                 
         # Check results: only the emitting instrument should have had SRQ, the others should not have had SRQ
@@ -455,17 +452,17 @@ class visadevice_testsrq(visadevice_base.visadevice_base):
                 # Check the false cases: MAY have had called, but STB must not have SRQ bit set
                 resource_name = context["resource_name"]
                 if inst_nr == test_instrument:
-                    ok, _, nr_intr = self._check_if_had_srq(inst_nr, True, 1, testname, context)
+                    ok, _, nr_intr = self._check_if_had_srq(inst_nr, True, 1, context)
                     if not ok:
                         self.failed = 1
                 else:
                     # The VISA provider may filter callbacks. Raw test 24 checks
                     # the gateway's exact count; RQS must still identify only the requester.
-                    ok, _, nr_intr = self._check_if_had_srq(inst_nr, False, -1, testname, context)
+                    ok, _, nr_intr = self._check_if_had_srq(inst_nr, False, -1, context)
                     if self.resource_type == "gateway" and not ok:
                         self.failed = 1
                     if nr_intr > 0 and self.resource_type != "gateway":
-                        self.logger.warning(f"{testname}: {nr_intr} SRQ event(s) for {resource_name}, this gateway likely does not filter SRQ events")
+                        self.logger.warning(f"{nr_intr} SRQ event(s) for {resource_name}, this gateway likely does not filter SRQ events")
 
         for inst_nr, context in self._inst_contexts.items():
             self.close_instrument(inst_nr)
@@ -477,17 +474,17 @@ class visadevice_testsrq(visadevice_base.visadevice_base):
 
 
     # Test SRQ handling for multiple instruments emitting SRQ on the bus, but only one listening for events
-    def _test_multiple_emitting_srq(self, testname: str, test: int) -> bool:
+    def _test_multiple_emitting_srq(self, test: int) -> bool:
         test_instrument = 1  # first one, the list is 1 based, not 0 based
         # This counts as 1 test, so the skipped/failed/succeeded counters are set to 1, not incremented for each instrument
                 
         if (len(self._inst_contexts) < 2):
-            self.logger.warning(f"{testname}: Skipping: Only one instrument on the test, cannot test multiple emitters")
+            self.logger.warning(f"Skipping: Only one instrument on the test, cannot test multiple emitters")
             self.skipped = 1
             return True
                 
         retvalue = True
-        global_testname = f"{testname} for {len(self._inst_contexts)} instruments"
+        global_testname = f"for {len(self._inst_contexts)} instruments"
         self.logger.info(f"{global_testname}: Starting")
         
         self.prepare_instrument_context()
@@ -498,38 +495,38 @@ class visadevice_testsrq(visadevice_base.visadevice_base):
             this_instrument_ok = True
             resource_name = context["resource_name"]
             
-            r, reason = self.open_instrument(inst_nr, testname, test)
+            r, reason = self.open_instrument(inst_nr, test)
             if r > 0:
-                self.logger.error(f"{testname}: Failed to open {resource_name}: {reason}")
+                self.logger.error(f"Failed to open {resource_name}: {reason}")
                 self.failed = 1
                 continue
             elif r < 0:
-                self.logger.warning(f"{testname}: Skipping {resource_name}: {reason}")
+                self.logger.warning(f"Skipping {resource_name}: {reason}")
                 self.skipped = 1
                 continue
 
             if this_instrument_ok:
                 if not self._prepare_to_listen_for_srq(inst_nr, context):
-                    self.logger.error(f"{testname}: Failed to prepare for SRQ listening for {resource_name}")
+                    self.logger.error(f"Failed to prepare for SRQ listening for {resource_name}")
                     this_instrument_ok = False
             if this_instrument_ok:
                 if inst_nr == test_instrument:
                     if not self._enable_listen_for_srq(inst_nr, context):
-                        self.logger.error(f"{testname}: Failed to enable SRQ listening for {resource_name}")
+                        self.logger.error(f"Failed to enable SRQ listening for {resource_name}")
                         this_instrument_ok = False
             if not this_instrument_ok:
                 self.failed = 1
                 
         # any skipped: the test cannot continue
         if self.skipped:
-            self.logger.warning(f"{testname}: Skipping the entire test because one or more instruments were skipped")
+            self.logger.warning(f"Skipping the entire test because one or more instruments were skipped")
                 
         # All emit
         if self.failed == 0 and self.skipped == 0:
             for inst_nr, context in self._inst_contexts.items():            
                 resource_name = context["resource_name"]
                 if not self._emit_srq(inst_nr, context):
-                    self.logger.error(f"{testname}: Failed to emit SRQ for {resource_name}")
+                    self.logger.error(f"Failed to emit SRQ for {resource_name}")
                     self.failed = 1
         
         # All should have SRQ bit set, but only the listening instrument should have had SRQ call
@@ -545,7 +542,7 @@ class visadevice_testsrq(visadevice_base.visadevice_base):
                     expected_calls = 1
                 else:
                     expected_calls = 0
-                ok, _, _ = self._check_if_had_srq(inst_nr, True, expected_calls, testname, context)
+                ok, _, _ = self._check_if_had_srq(inst_nr, True, expected_calls, context)
                 if not ok:
                     self.failed = 1
 

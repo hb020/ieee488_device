@@ -5,19 +5,8 @@ import time
 
 import visadevice_base
 
-#region Logging setup
-# Configure logging, and set global log level (for pyvisa etc)
-LOG_LEVEL = logging.INFO # DEBUG, INFO, WARNING, ERROR, CRITICAL
-
-logging.basicConfig(
-    level=LOG_LEVEL,
-    format='%(asctime)s - %(levelname)s - %(name)s - %(message)s',
-    handlers=[logging.StreamHandler()]
-)
 logger = logging.getLogger(__name__)
-# Set log level for this module
-logger.setLevel(LOG_LEVEL)
-#endregion  
+
 
 class visadevice_delay(visadevice_base.visadevice_base):
 #region overrides
@@ -26,7 +15,7 @@ class visadevice_delay(visadevice_base.visadevice_base):
     def testmethods(cls) -> list[str]:
         return ["Delay: write", "Delay: read", "Delay: reply"]
 
-    def test_instrument(self, inst_nr: int, context: dict, test: int, testname: str) -> bool:
+    def test_instrument(self, inst_nr: int, context: dict, test: int) -> bool:
         # Do the tests
 
         inst = context["inst"]
@@ -51,10 +40,10 @@ class visadevice_delay(visadevice_base.visadevice_base):
             inst.write(cmd_test)
             cmd_duration = (time.time() - timer_start) * 1000  # convert to milliseconds
             if cmd_duration < min_delay:
-                self.logger.warning(f"{testname}: instrument nr {inst_nr}: write completed too quickly: {cmd_duration:.2f} ms, expected minimum delay: {min_delay} ms")
+                self.logger.warning(f"instrument nr {inst_nr}: write completed too quickly: {cmd_duration:.2f} ms, expected minimum delay: {min_delay} ms")
         except pyvisa.errors.VisaIOError as e:
             cmd_duration = (time.time() - timer_start) * 1000  # convert to milliseconds
-            self.logger.error(f"{testname}: instrument nr {inst_nr}: write failed with error: {e} after {cmd_duration:.2f} ms, expected delay: {expected_delay} ms")
+            self.logger.error(f"instrument nr {inst_nr}: write failed with error: {e} after {cmd_duration:.2f} ms, expected delay: {expected_delay} ms")
             inst.timeout = original_timeout
             inst.clear()  # clear the device buffers, and error queue, and timing stuff
             return False
@@ -72,16 +61,16 @@ class visadevice_delay(visadevice_base.visadevice_base):
             reply = inst.read().strip()
             cmd_duration = (time.time() - timer_start) * 1000  # convert to milliseconds
             if cmd_duration < min_delay:
-                self.logger.warning(f"{testname}: instrument nr {inst_nr}: read completed too quickly: {cmd_duration:.2f} ms, expected minimum delay: {min_delay} ms")
+                self.logger.warning(f"instrument nr {inst_nr}: read completed too quickly: {cmd_duration:.2f} ms, expected minimum delay: {min_delay} ms")
         except pyvisa.errors.VisaIOError as e:
             cmd_duration = (time.time() - timer_start) * 1000  # convert to milliseconds
-            self.logger.error(f"{testname}: instrument nr {inst_nr}: read failed with error: {e} after {cmd_duration:.2f} ms, expected delay: {expected_delay} ms")
+            self.logger.error(f"instrument nr {inst_nr}: read failed with error: {e} after {cmd_duration:.2f} ms, expected delay: {expected_delay} ms")
             inst.timeout = original_timeout
             inst.clear()  # clear the device buffers, and error queue, and timing stuff
             return False
         
         if reply != expected_reply:
-            self.logger.error(f"{testname}: instrument nr {inst_nr}: expected reply: {expected_reply}, got: {reply}")
+            self.logger.error(f"instrument nr {inst_nr}: expected reply: {expected_reply}, got: {reply}")
             inst.clear()
             return False
         

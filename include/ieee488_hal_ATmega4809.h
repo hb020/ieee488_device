@@ -66,6 +66,7 @@ extern "C" {
 #define SRQ_RELEASE() { VPORTC.DIR &= ~0x20; }
 #define REN_RELEASE() { VPORTC.DIR &= ~0x80; }
 #define EOI_RELEASE() { VPORTC.DIR &= ~0x01; }
+#define ATN_ACCEPTOR_PREPARE() { VPORTC.DIR = (VPORTC.DIR | 0x0C) & ~0x03; }
 
 #define READ_DIO() (~VPORTD.IN)
 
@@ -101,6 +102,7 @@ extern "C" {
 #define SRQ_RELEASE() { PORTC.DIRCLR = 0x20; }
 #define REN_RELEASE() { PORTC.DIRCLR = 0x80; }
 #define EOI_RELEASE() { PORTC.DIRCLR = 0x01; }
+#define ATN_ACCEPTOR_PREPARE() { PORTC.DIR = (PORTC.DIR | 0x0C) & ~0x03; }
 
 #define READ_DIO() (~PORTD.IN)
 

@@ -19,17 +19,8 @@ EVENT_MECH = pyvisa.constants.EventMechanism.handler
 SRQ_WAIT_TIME = 2.0  # seconds to wait for SRQ to be received, after emitting it
 
 # endregion
-# region Logging setup
-# Configure logging, and set global log level (for pyvisa etc)
-LOG_LEVEL = logging.INFO  # DEBUG, INFO, WARNING, ERROR, CRITICAL
 
-logging.basicConfig(
-    level=LOG_LEVEL, format="%(asctime)s - %(levelname)s - %(name)s - %(message)s", handlers=[logging.StreamHandler()]
-)
 logger = logging.getLogger(__name__)
-# Set log level for this module
-logger.setLevel(LOG_LEVEL)
-# endregion
 
 
 # region test base class
@@ -326,13 +317,11 @@ class visadevice_base(object):
             )
             self._inst_contexts[inst_nr]["cmds_init"] = []
 
-    def open_instrument(self, inst_nr: int, testname: str, test: int) -> tuple[int, str]:
+    def open_instrument(self, inst_nr: int, test: int) -> tuple[int, str]:
         """Open the instrument with the given instrument number.
 
         :param inst_nr: The instrument number
         :type inst_nr: int
-        :param testname: The name of the test being run.
-        :type testname: str
         :param test: The test to run. The number is from the index from `testmethods()`.
         :type test: int
         :return: tuple[int, str] 0 = OK, 1 = Failed to open instrument, -1 = instrument is to be skipped, str = reason for error or skipping
@@ -340,14 +329,14 @@ class visadevice_base(object):
         """
         if not hasattr(self, "rm") or self.rm is None:
             errstr = "Resource manager is not initialized"
-            self.logger.error(f"{testname}: {errstr}")
+            self.logger.error(f"{errstr}")
             return 1, errstr
 
         resource_name = self._inst_contexts[inst_nr]["resource_name"]
         try:
             inst = self.rm.open_resource(resource_name)
         except Exception as e:
-            self.logger.error(f"{testname}: Failed to open {resource_name}: {e}")
+            self.logger.error(f"Failed to open {resource_name}: {e}")
             return 1, str(e)
         inst.timeout = 1000
         if inst is None or not (
@@ -357,7 +346,7 @@ class visadevice_base(object):
             or isinstance(inst, pyvisa.resources.TCPIPSocket)
         ):
             self.logger.error(
-                f"{testname}: Failed to open {resource_name}, I do not support this type of instrument: {type(inst)}"
+                f"Failed to open {resource_name}, I do not support this type of instrument: {type(inst)}"
             )
             return 1, f"Unsupported instrument type: {type(inst)}"
 
@@ -375,7 +364,7 @@ class visadevice_base(object):
                 if idn == "":
                     idn = inst.query("*ID?").strip()  # this will have provoked an error to appear in the error queue
             except pyvisa.VisaIOError as e:
-                self.logger.error(f"{testname}: Failed to query IDN for {resource_name}: {e}")
+                self.logger.error(f"Failed to query IDN for {resource_name}: {e}")
                 try:
                     # This might crash as well...
                     inst.close()
@@ -391,7 +380,7 @@ class visadevice_base(object):
         context = self.get_instrument_commands(inst_nr, idn, test)
 
         if len(context) == 0 or "cmds_init" not in context or len(context["cmds_init"]) == 0:
-            self.logger.debug(f'{testname}: No suitable commands for {resource_name} with IDN "{idn}".')
+            self.logger.debug(f'No suitable commands for {resource_name} with IDN "{idn}".')
             try:
                 inst.close()
             except Exception:
@@ -503,8 +492,7 @@ class visadevice_base(object):
         :return: True if all tests passed, False otherwise
         :rtype: bool
         """
-        testname = f'Test "{self.testmethods()[test]}"'
-        self.logger.info(f"{testname}: Start")
+        self.logger.info(f"Start")
         all_passed = True
         # reset counters for this run
         self.skipped = 0
@@ -513,26 +501,26 @@ class visadevice_base(object):
         # run the test for all instruments
         for inst_nr, context in self._inst_contexts.items():
             resource_name = context["resource_name"]
-            self.logger.info(f"{testname}: Connecting to instrument {inst_nr} at {resource_name}")
-            r, reason = self.open_instrument(inst_nr, testname, test)
+            self.logger.info(f"Connecting to instrument {inst_nr} at {resource_name}")
+            r, reason = self.open_instrument(inst_nr, test)
             if r > 0:
-                self.logger.error(f"{testname}: Failed to setup instrument {inst_nr} at {resource_name}: {reason}")
+                self.logger.error(f"Failed to setup instrument {inst_nr} at {resource_name}: {reason}")
                 self.failed += 1
                 all_passed = False
                 continue
             elif r < 0:
-                self.logger.warning(f"{testname}: Skipping instrument {inst_nr} at {resource_name}: {reason}")
+                self.logger.warning(f"Skipping instrument {inst_nr} at {resource_name}: {reason}")
                 self.skipped += 1
                 continue
 
             if not self.initialize_instrument(inst_nr, context):
-                self.logger.error(f"{testname}: Failed to initialize instrument {inst_nr} at {resource_name}")
+                self.logger.error(f"Failed to initialize instrument {inst_nr} at {resource_name}")
                 all_passed = False
                 self.close_instrument(inst_nr)
                 self.failed += 1
                 continue
 
-            if not self.test_instrument(inst_nr, context, test, testname):
+            if not self.test_instrument(inst_nr, context, test):
                 all_passed = False
                 self.failed += 1
             else:
@@ -541,18 +529,18 @@ class visadevice_base(object):
 
         if self.failed == 0:
             if self.skipped == 0:
-                self.logger.info(f"{testname}: OK")
+                self.logger.info(f"OK")
             else:
                 if self.succeeded == self.skipped:
-                    self.logger.info(f"{testname}: SKIPPED")
+                    self.logger.info(f"SKIPPED")
                 else:
-                    self.logger.info(f"{testname}: OK, but {self.skipped} instrument(s) were skipped")
+                    self.logger.info(f"OK, but {self.skipped} instrument(s) were skipped")
         else:
-            self.logger.error(f"{testname}: FAILED")
+            self.logger.error(f"FAILED")
 
         return all_passed
 
-    def test_instrument(self, inst_nr: int, context: dict, test: int, testname: str) -> bool:
+    def test_instrument(self, inst_nr: int, context: dict, test: int) -> bool:
         """Run the actual tests for the given instrument number.
 
         This method should be overridden in a subclass to implement specific tests.
@@ -566,12 +554,10 @@ class visadevice_base(object):
         :type context: dict
         :param test: The test to run. The number is from the index from `testmethods()`.
         :type test: int
-        :param testname: The name of the test
-        :type testname: str
         :return: True if all tests passed, False otherwise
         :rtype: bool
         """
-        self.logger.debug(f"{testname}: instrument nr {inst_nr}")
+        self.logger.debug(f"instrument nr {inst_nr}")
         # Implement specific tests here
         return True
 

@@ -1,7 +1,9 @@
 import json
+import logging
 import re
 import socket
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -191,6 +193,155 @@ class LockRecoveryTests(unittest.TestCase):
 
 
 class SelectionTests(unittest.TestCase):
+    def test_log_level_applies_to_gateway_helpers_and_visa(self):
+        import run
+
+        logger_names = ("gateway_interrupt", "pyvisa", "pyvisa-py")
+
+        def emit_logs(*_):
+            for name in logger_names:
+                logger = logging.getLogger(name)
+                logger.debug("Debug message")
+                logger.info("Info message")
+                logger.warning("Warning message")
+            return True
+
+        for level, expected in (("DEBUG", ["DEBUG", "INFO", "WARNING"]), ("WARNING", ["WARNING"])):
+            args = ["visatest", "--gateway-isolated-bus", "-T", "27", "-L", level]
+            with self.subTest(level=level), patch("sys.argv", args), \
+                    patch("visadevice_gateway_rawrpc.run_gateway_rawrpc", side_effect=emit_logs), \
+                    self.assertLogs(level="DEBUG") as logs:
+                # Let the runner decide whether the handler receives DEBUG records.
+                logging.getLogger().setLevel(logging.INFO)
+                run.main()
+                for name in logger_names:
+                    self.assertEqual([record.levelname for record in logs.records if record.name == name], expected, name)
+
+    def test_log_prefix_covers_test_lifecycle_and_helpers(self):
+        import run
+
+        def initialize(tester, *_):
+            logging.getLogger("pyvisa").info("Constructor message")
+            tester.succeeded = tester.failed = 0
+            tester._inst_contexts = {}
+
+        def run_test(_tester, _number):
+            logging.getLogger("gateway_rawrpc").warning("Helper message")
+            return True
+
+        def close(_tester):
+            logging.getLogger("pyvisa-py").info("Cleanup message")
+
+        stream = StringIO()
+        handler = logging.StreamHandler(stream)
+        original_format = logging.Formatter("%(message)s")
+        handler.setFormatter(original_format)
+        self.addCleanup(handler.close)
+        tester = run.visadevice_base
+        args = ["visatest", "-T", "1", "2"]
+        with patch("sys.argv", args), patch.object(logging.getLogger(), "handlers", [handler]), \
+                patch.object(tester, "testmethods", return_value=["First check", "Second check"]), \
+                patch.object(tester, "__init__", autospec=True, side_effect=initialize), \
+                patch.object(tester, "run", autospec=True, side_effect=run_test), \
+                patch.object(tester, "close", autospec=True, side_effect=close):
+            run.main()
+
+        lines = stream.getvalue().splitlines()
+        self.assertIn(" - INFO - - - Using connection:", lines[0])
+        self.assertEqual([line.split(" - ", 1)[1] for line in lines[1:-1]], [
+            "INFO - 1 First check - Constructor message",
+            "WARNING - 1 First check - Helper message",
+            "INFO - 1 First check - Cleanup message",
+            "INFO - 2 Second check - Constructor message",
+            "WARNING - 2 Second check - Helper message",
+            "INFO - 2 Second check - Cleanup message",
+        ])
+        self.assertIn(" - INFO - - - All tests completed:", lines[-1])
+        self.assertIs(handler.formatter, original_format)
+        self.assertFalse(handler.filters)
+
+    def test_srq_callback_keeps_log_prefix_on_visa_thread(self):
+        from contextvars import ContextVar
+        from types import SimpleNamespace
+        import threading
+        import pyvisa.constants
+        import visadevice_testsrq as srq
+
+        prefix = ContextVar("test_logprefix", default="-")
+        stream = StringIO()
+        handler = logging.StreamHandler(stream)
+
+        class PrefixFilter(logging.Filter):
+            def filter(self, record):
+                record.logprefix = prefix.get()
+                return True
+
+        handler.addFilter(PrefixFilter())
+        handler.setFormatter(logging.Formatter("%(logprefix)s - %(message)s"))
+        root = logging.getLogger()
+        previous_handlers = root.handlers[:]
+        previous_level = root.level
+        token = prefix.set("9 SRQ callback")
+        srq_called_before = srq.srq_called.get(9876)
+        srq.srq_called[9876] = 0
+        root.handlers = [handler]
+        root.setLevel(logging.INFO)
+        try:
+            callback = srq._contextualize_handler(srq.handle_event)
+            event = SimpleNamespace(event_type=pyvisa.constants.EventType.service_request)
+            threads = [
+                threading.Thread(target=callback, args=(None, event, 9876))
+                for _ in range(2)
+            ]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+        finally:
+            root.handlers = previous_handlers
+            root.setLevel(previous_level)
+            prefix.reset(token)
+            handler.close()
+            if srq_called_before is None:
+                del srq.srq_called[9876]
+            else:
+                srq.srq_called[9876] = srq_called_before
+
+        self.assertEqual(stream.getvalue().splitlines(), [
+            "9 SRQ callback - SRQ Event received for instrument 9876",
+            "9 SRQ callback - SRQ Event received for instrument 9876",
+        ])
+
+    def test_log_file_redirects_runner_and_test_module_logs(self):
+        cli = Path(__file__).resolve().parents[1] / "visatest"
+        with tempfile.TemporaryDirectory() as directory:
+            log_file = Path(directory) / "visa.log"
+            log_file.write_text("Previous run\n", encoding="utf-8")
+            command = [sys.executable, str(cli), "-a", "invalid"]
+            console_result = subprocess.run(command, capture_output=True, text=True, timeout=10)
+            result = subprocess.run(
+                [*command, "-o", str(log_file)],
+                capture_output=True, text=True, timeout=10,
+            )
+            self.assertEqual(console_result.returncode, 1)
+            self.assertIn(" - ERROR - - - Invalid instrument addresses: invalid", console_result.stderr)
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stderr, "")
+            contents = log_file.read_text(encoding="utf-8")
+            self.assertTrue(contents.startswith("Previous run\n"))
+            self.assertIn(" - ERROR - - - Invalid instrument address format: invalid", contents)
+            self.assertIn(" - ERROR - - - Invalid instrument addresses: invalid", contents)
+
+    def test_unwritable_log_file_is_a_cli_error(self):
+        cli = Path(__file__).resolve().parents[1] / "visatest"
+        with tempfile.TemporaryDirectory() as directory:
+            result = subprocess.run(
+                [sys.executable, str(cli), "--log-file", directory, "-a", "invalid"],
+                capture_output=True, text=True, timeout=10,
+            )
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("cannot open log file:", result.stderr)
+
     def test_option_help_follows_shifted_test_numbers(self):
         import run
 

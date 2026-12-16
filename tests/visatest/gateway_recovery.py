@@ -31,7 +31,7 @@ def _invalid_links(p: P1Bench) -> None:
     for proc, name in LOCK_AWARE.items():
         reply = core.rpc.call(VXI11_CORE_PROGRAM, 1, proc, _lock_request(proc, lid, False, 0))
         _lock_response(proc, reply, 4)
-        p.logger.info("destroyed link: %s returned error 4", name)
+        p.logger.info(f"destroyed link: {name} returned error 4")
     require_error(core.unlock(lid), 4, "unlock destroyed link")
     require_error(core.enable_srq(lid, False, b""), 4, "disable SRQ on destroyed link")
     require_error(core.destroy_link(lid), 4, "destroy already destroyed link")

@@ -43,13 +43,13 @@ class visadevice_gateway_rawrpc:
         self.skipped = self.succeeded = self.failed = self.incomplete = 0
         self.stop_bus = False
         if self.resource_type != "gateway":
-            logger.info("%s: skipped (requires --type gateway)", name)
+            logger.info(f"{name}: skipped (requires --type gateway)")
             self.skipped = 1
             return True
 
         addresses = visadevice_base.validate_instrument_addresses(self.inst_addresses, self.resource_type)
         if addresses is None:
-            logger.error("%s: invalid instrument addresses: %s", name, self.inst_addresses)
+            logger.error(f"{name}: invalid instrument addresses: {self.inst_addresses}")
             self.failed = 1
             return False
         interface = self.options["gateway_interface"]
@@ -90,20 +90,21 @@ class visadevice_gateway_rawrpc:
                 self.stop_bus = False
                 (run_control, run_interrupt, run_locking, run_recovery)[test](bench)
             result = bench.report
-            logger.info("%s: %d cases passed, %d failed, %d incomplete", name,
-                        result.passed, result.failed, result.incomplete)
+            logger.info(
+                f"{name}: {result.passed:d} cases passed, {result.failed:d} failed, {result.incomplete:d} incomplete"
+            )
             self.failed = int(bool(result.failed))
             self.incomplete = int(not self.failed and bool(result.incomplete))
             self.succeeded = int(not self.failed and not self.incomplete)
         except IncompleteCheck as exc:
-            logger.warning("INCOMPLETE %s: %s", name, exc)
+            logger.warning(f"INCOMPLETE {name}: {exc}")
             self.incomplete = 1
         except (BenchUnsafe, OSError, RpcError, struct.error) as exc:
-            logger.error("STOP %s: %s; confirm bus state before reuse", name, exc)
+            logger.error(f"STOP {name}: {exc}; confirm bus state before reuse")
             self.stop_bus = True
             self.failed = 1
         except (AssertionError, Vxi11Error, ValueError) as exc:
-            logger.error("FAIL %s: %s", name, exc)
+            logger.error(f"FAIL {name}: {exc}")
             self.failed = 1
         return bool(self.succeeded)
 

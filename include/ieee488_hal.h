@@ -50,6 +50,7 @@ extern "C" {
 // SRQ_RELEASE()
 // REN_RELEASE()
 // EOI_RELEASE()
+// ATN_ACCEPTOR_PREPARE() // assert NRFD/NDAC and release DAV/EOI in one operation
 
 // READ_DIO() // read the active-low DIO lines (LOW = 1), return a byte with bit 0 = DIO1, bit 1 = DIO2, ..., bit 7 = DIO8
 // DRIVE_DIO(value, enable) // drive the active-low DIO lines (LOW = 1) with the given value (bit 0 = DIO1, bit 1 = DIO2, ..., bit 7 = DIO8) if enable is true, otherwise release the lines

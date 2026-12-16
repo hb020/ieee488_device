@@ -6,17 +6,7 @@ import pyvisa.constants
 import datetime
 import visadevice_base
 
-# region Logging setup
-# Configure logging, and set global log level (for pyvisa etc)
-LOG_LEVEL = logging.INFO  # DEBUG, INFO, WARNING, ERROR, CRITICAL
-
-logging.basicConfig(
-    level=LOG_LEVEL, format="%(asctime)s - %(levelname)s - %(name)s - %(message)s", handlers=[logging.StreamHandler()]
-)
 logger = logging.getLogger(__name__)
-# Set log level for this module
-logger.setLevel(LOG_LEVEL)
-# endregion
 
 
 # findings:
@@ -45,15 +35,15 @@ class visadevice_lock(visadevice_base.visadevice_base):
     def testmethods(cls) -> list[str]:
         return ["Lock: upon open", "Lock: after open"]
 
-    def test_instrument(self, inst_nr: int, context: dict, test: int, testname: str) -> bool:
+    def test_instrument(self, inst_nr: int, context: dict, test: int) -> bool:
         resource_name = context["resource_name"]
         self.close_instrument(inst_nr)
         if test == 0:
-            return self.test_locking(resource_name, testname, lock_on_open=True)
+            return self.test_locking(resource_name, lock_on_open=True)
         elif test == 1:
-            return self.test_locking(resource_name, testname, lock_on_open=False)
+            return self.test_locking(resource_name, lock_on_open=False)
         else:
-            self.logger.error(f"{testname}: Unknown test {test}")
+            self.logger.error(f"Unknown test {test}")
             return False
     
     def get_instrument_commands(self, inst_nr: int, idn: str, test: int) -> dict:
@@ -64,32 +54,32 @@ class visadevice_lock(visadevice_base.visadevice_base):
         return super().get_instrument_commands(inst_nr, idn, test)
 
     def try_open_with_lock(
-        self, testname: str, resource_name: str, lock_on_open: bool, lock_after_open: bool, expect_to_fail: bool, timeout: int
+        self, resource_name: str, lock_on_open: bool, lock_after_open: bool, expect_to_fail: bool, timeout: int
     ) -> tuple[bool, Optional[pyvisa.resources.Resource]]:
         inst = None
         if self.rm is None:
-            self.logger.error(f"{testname}: Resource manager is not initialized, cannot open resource {resource_name}")
+            self.logger.error(f"Resource manager is not initialized, cannot open resource {resource_name}")
             return False, None
         am_locked = False
         am_opened = False
         try:
             if lock_on_open:
                 # lock on open
-                self.logger.debug(f"{testname}: Trying to open+lock resource {resource_name} with timeout {timeout} ms")
+                self.logger.debug(f"Trying to open+lock resource {resource_name} with timeout {timeout} ms")
                 inst = self.rm.open_resource(
                     resource_name, open_timeout=timeout, access_mode=pyvisa.constants.AccessModes.exclusive_lock
                 )
                 am_opened = True
                 am_locked = True
             elif lock_after_open:
-                self.logger.debug(f"{testname}: Trying to open and then lock resource {resource_name} with timeout {timeout} ms")
+                self.logger.debug(f"Trying to open and then lock resource {resource_name} with timeout {timeout} ms")
                 inst = self.rm.open_resource(resource_name)
                 am_opened = True
                 inst.timeout = max(timeout * 1.5, 1000)
                 inst.lock_excl(timeout=timeout)
                 am_locked = True
             else:
-                self.logger.debug(f"{testname}: Trying to open resource {resource_name} with timeout {timeout} ms")
+                self.logger.debug(f"Trying to open resource {resource_name} with timeout {timeout} ms")
                 inst = self.rm.open_resource(resource_name)
                 am_opened = True                
                 am_locked = False
@@ -106,7 +96,7 @@ class visadevice_lock(visadevice_base.visadevice_base):
                 else:
                     inst.write("*CLS")
             if expect_to_fail:
-                # self.logger.error(f"{testname}: Opened an already locked resource, but should have failed.")
+                # self.logger.error(f"Opened an already locked resource, but should have failed.")
                 try:
                     if am_locked and inst is not None:
                         inst.unlock()
@@ -143,7 +133,7 @@ class visadevice_lock(visadevice_base.visadevice_base):
                     elif e.error_code == pyvisa.constants.VI_ERROR_IO:
                         e_got = "VI_ERROR_IO"
                     self.logger.warning(
-                        f"{testname}: Opening an already locked resource did not return the expected error code. Got: {e_got}, expected: {e_wanted}"
+                        f"Opening an already locked resource did not return the expected error code. Got: {e_got}, expected: {e_wanted}"
                     )                    
                 return True, None
             else:
@@ -159,26 +149,27 @@ class visadevice_lock(visadevice_base.visadevice_base):
                     inst = None
                 if expect_to_fail:
                     if am_opened:
-                        self.logger.error(f"{testname}: {e}")
+                        self.logger.error(f"{e}")
                         return False, None
                     else:
                         self.logger.warning(
-                            f"{testname}: Opening an already locked resource did not return the correct error. Got: {e}"
+                            f"Opening an already locked resource did not return the correct error. Got: {e}"
                         )
                         return True, None
                 else:
                     if am_opened:
-                        self.logger.error(f"{testname}: Failed to lock resource (unexpected): {e}")
+                        self.logger.error(f"Failed to lock resource (unexpected): {e}")
                     else:
-                        self.logger.error(f"{testname}: Failed to open resource (unexpected): {e}")
+                        self.logger.error(f"Failed to open resource (unexpected): {e}")
                     return False, None
                 
-    def test_lock_nr_2(self, resource_name: str, testname: str, subtest: str, lock_on_open: bool, lock_after_open: bool, timeout: int, extra_time: float = 0) -> bool:
+    def test_lock_nr_2(self, resource_name: str, subtest: str, lock_on_open: bool, lock_after_open: bool, timeout: int, extra_time: float = 0) -> bool:
         
-        new_testname = f"{testname} {subtest}"
+        new_testname = f"{subtest}"
+        self.logger.info(f"{new_testname}: testing lock behavior")
         start_time = datetime.datetime.now()
         success, inst2 = self.try_open_with_lock(
-            new_testname, resource_name, lock_on_open=lock_on_open, lock_after_open=lock_after_open, expect_to_fail=True, timeout=timeout * 1000
+            resource_name, lock_on_open=lock_on_open, lock_after_open=lock_after_open, expect_to_fail=True, timeout=timeout * 1000
         )
         end_time = datetime.datetime.now()
         if inst2 is not None:
@@ -208,26 +199,26 @@ class visadevice_lock(visadevice_base.visadevice_base):
                 self.logger.debug(f"{new_testname}: rejection wait duration: {duration_secs:.1f} seconds")
         else:
             self.logger.error(
-                f"{new_testname}: rejection was not respected, and took duration {duration_secs:.1f} seconds while a lock timeout of {timeout:.1f} seconds was requested."
+                f"{new_testname}: Failed. Rejection was not respected, and took duration {duration_secs:.1f} seconds while a lock timeout of {timeout:.1f} seconds was requested."
             )
         return success
 
                 
-    def test_locking(self, resource_name: str, testname: str, lock_on_open: bool) -> bool:
+    def test_locking(self, resource_name: str, lock_on_open: bool) -> bool:
         success, inst1 = self.try_open_with_lock(
-            testname, resource_name, lock_on_open=lock_on_open, lock_after_open=True, expect_to_fail=False, timeout=1000
+            resource_name, lock_on_open=lock_on_open, lock_after_open=True, expect_to_fail=False, timeout=1000
         )
         if not success:
-            self.logger.debug(f"{testname}: Error on first open and lock, cannot continue with test.")
+            self.logger.debug(f"Error on first open and lock, cannot continue with test.")
 
         if success:
-            success = self.test_lock_nr_2(resource_name, testname, "Double lock", lock_on_open=False, lock_after_open=True, timeout=1)
+            success = self.test_lock_nr_2(resource_name, "Double lock", lock_on_open=False, lock_after_open=True, timeout=1)
 
         if success:
-            success = self.test_lock_nr_2(resource_name, testname, "No lock, delay", lock_on_open=False, lock_after_open=False, timeout=1, extra_time=0.2)
+            success = self.test_lock_nr_2(resource_name, "No lock, delay", lock_on_open=False, lock_after_open=False, timeout=1, extra_time=0.2)
 
         if success:
-            success = self.test_lock_nr_2(resource_name, testname, "No lock, immediate", lock_on_open=False, lock_after_open=False, timeout=0, extra_time=0.2)
+            success = self.test_lock_nr_2(resource_name, "No lock, immediate", lock_on_open=False, lock_after_open=False, timeout=0, extra_time=0.2)
                             
         # close down
         if inst1 is not None:

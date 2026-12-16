@@ -38,6 +38,8 @@ from visadevice_gateway_rawrpc import visadevice_gateway_rawrpc
 import logging
 import argparse
 import sys
+from contextlib import ExitStack
+from contextvars import ContextVar
 
 DEFAULT_IP = "192.168.7.116"
 DEFAULT_INST = 0
@@ -49,12 +51,7 @@ DEFAULT_TYPE = "gateway"  # "vxi11", "hislip", "socket", "gateway"
 # DEFAULT_PROVIDER = "py"
 # DEFAULT_TEST = 8
 
-# Configure logging, and set global log level (for pyvisa etc)
-LOG_LEVEL = logging.INFO  # DEBUG, INFO, WARNING, ERROR, CRITICAL
-
-logging.basicConfig(
-    level=LOG_LEVEL, format="%(asctime)s - %(levelname)s - %(name)s - %(message)s", handlers=[logging.StreamHandler()]
-)
+LOG_FORMAT = "%(asctime)s - %(levelname)s - %(logprefix)s - %(message)s"
 logger = logging.getLogger(__name__)
 
 
@@ -70,6 +67,11 @@ def _number_ranges(numbers: list[int]) -> str:
 
 
 def main():
+    with ExitStack() as cleanup:
+        _main(cleanup)
+
+
+def _main(cleanup: ExitStack):
     # Parse command line arguments
 
     # The names to use for the tests, indexed by test number. The first test is 0, which means all tests.
@@ -89,21 +91,6 @@ def main():
         visadevice_protocol,
         visadevice_gateway_rawrpc,
         # visadevice_attributes, # not included in the tests
-    ]
-    # the file names. Not much logging in their name, but anyway.
-    logger_names = [
-        "visadevice_base",
-        "visadevice_end",
-        "visadevice_testsrq",
-        "visadevice_longrd",
-        "visadevice_longwr",
-        "visadevice_delay",
-        "visadevice_lock",
-        "visadevice_trigger",
-        "visadevice_remotelocal",
-        "visadevice_protocol",
-        "gateway_rawrpc",
-        "visadevice_attributes", # included in the logs
     ]
     # the array of testers, indexed by test number. The first tester is the base tests, the second is the SRQ tests.
     test_steps = []
@@ -157,7 +144,7 @@ def main():
         "--addresses",
         type=str,
         default=str(DEFAULT_INST),
-        help=f"Bus addresses for all tests and --attributes, separated by ';'. Default: {DEFAULT_INST}.\n"
+        help=f"Bus addresses for all tests and --attributes. If you specify multiple addresses, separate them by ';' and surround the entire set with quotes. Default: {DEFAULT_INST}.\n"
              f"Use 'primary,secondary' for extended addressing (required by test {local_gpib[2]}).\n"
              "Examples: '1' or '1;2,0;2,1'. Ignored for socket; normally 0 for HiSLIP and VXI-11.",
     )
@@ -229,7 +216,13 @@ def main():
         type=str.upper,
         default="INFO",
         choices=["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"],
-        help=f"Set logging verbosity for all tests, discovery and attribute queries.",
+        help="Set logging verbosity for the runner, test modules and VISA backends. Default: INFO.",
+    )
+    parser.add_argument(
+        "-o",
+        "--log-file",
+        metavar="FILE",
+        help="Write log messages to FILE instead of logging to the console.",
     )
     parser.add_argument(
         "--discover",
@@ -256,27 +249,45 @@ def main():
 
     options = {}
     args = parser.parse_args()
+    logprefix = ContextVar("logprefix", default="-")
+
+    def add_logprefix(record: logging.LogRecord) -> bool:
+        record.__dict__["logprefix"] = logprefix.get()
+        return True
+
+    root_logger = logging.getLogger()
+    handler: logging.Handler | None = None
+    if args.log_file is not None:
+        try:
+            handler = logging.FileHandler(args.log_file, encoding="utf-8", mode="w")
+        except OSError as exc:
+            parser.error(f"cannot open log file: {exc}")
+        for existing_handler in root_logger.handlers[:]:
+            root_logger.removeHandler(existing_handler)
+            cleanup.callback(root_logger.addHandler, existing_handler)
+    elif not root_logger.handlers:
+        handler = logging.StreamHandler()
+
+    if handler is not None:
+        cleanup.callback(handler.close)
+        root_logger.addHandler(handler)
+        cleanup.callback(root_logger.removeHandler, handler)
+
+    formatter = logging.Formatter(LOG_FORMAT)
+    for active_handler in root_logger.handlers:
+        cleanup.callback(active_handler.setFormatter, active_handler.formatter)
+        active_handler.setFormatter(formatter)
+        active_handler.addFilter(add_logprefix)
+        cleanup.callback(active_handler.removeFilter, add_logprefix)
+
+    for configured_logger in (root_logger, logging.getLogger("pyvisa"), logging.getLogger("pyvisa-py")):
+        cleanup.callback(configured_logger.setLevel, configured_logger.level)
+        configured_logger.setLevel(args.log_level)
+
     if args.info:
         # This is the same as pyvisa-info()
         pyvisa.util.get_debug_info(True)
         sys.exit(0)
-    # set log levels
-    log_level = getattr(logging, args.log_level.upper(), logging.INFO)
-    # set the log level of all loggers used in this program
-    # set my log level
-    logger.setLevel(log_level)
-    # The test classes gave their own loggers.
-    for tester in testers:
-        logging.getLogger(f"{tester.__name__}").setLevel(log_level)
-
-    logging.getLogger("pyvisa").setLevel(log_level)
-    try:
-        logging.getLogger("pyvisa-py").setLevel(log_level)
-    except Exception as e:
-        pass
-    # The files themselves also have loggers for various stuff.
-    for logger_name in logger_names:
-        logging.getLogger(logger_name).setLevel(log_level)
 
     visa_provider = args.visa_provider
     if len(visa_provider) == 0:
@@ -360,8 +371,11 @@ def main():
     succeeded = 0
     incomplete = 0
     stopped = False
-    for i, (tester, step, global_test_nr, local_test_nr) in enumerate(test_steps):
-        if global_test_nr in tests_to_run or 0 in tests_to_run:
+    for tester, step, global_test_nr, local_test_nr in test_steps:
+        if global_test_nr not in tests_to_run and 0 not in tests_to_run:
+            continue
+        token = logprefix.set(f"{global_test_nr} {step}")
+        try:
             try:
                 t = tester(visa_provider, device_ip, addresses, resource_type, port, options)
             except Exception as e:
@@ -383,6 +397,8 @@ def main():
                 stopped = True
                 logger.error("Stopping remaining tests: the bus state could not be confirmed")
                 break
+        finally:
+            logprefix.reset(token)
 
     verdict = "OK" if ok else ("INCOMPLETE" if incomplete and not failed else "FAILED")
     extra = f", {incomplete} tests incomplete" if incomplete else ""

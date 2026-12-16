@@ -3,19 +3,8 @@ import logging
 import visadevice_base
 from visadevice_helpers import ieee488_device_longrd_query, str_diff
 
-#region Logging setup
-# Configure logging, and set global log level (for pyvisa etc)
-LOG_LEVEL = logging.INFO # DEBUG, INFO, WARNING, ERROR, CRITICAL
-
-logging.basicConfig(
-    level=LOG_LEVEL,
-    format='%(asctime)s - %(levelname)s - %(name)s - %(message)s',
-    handlers=[logging.StreamHandler()]
-)
 logger = logging.getLogger(__name__)
-# Set log level for this module
-logger.setLevel(LOG_LEVEL)
-#endregion  
+
 
 class visadevice_longrd(visadevice_base.visadevice_base):
 #region overrides
@@ -24,20 +13,20 @@ class visadevice_longrd(visadevice_base.visadevice_base):
     def testmethods(cls) -> list[str]:
         return ["Long read"]
 
-    def test_instrument(self, inst_nr: int, context: dict, test: int, testname: str) -> bool:
+    def test_instrument(self, inst_nr: int, context: dict, test: int) -> bool:
         # Do the tests
         cmd_read = context["cmd_read"]
         check_function = context["check_function"]
         check_len = context["check_len"]
         expected_reply = context.get("expected_reply", "")
         
-        self.logger.debug(f"{testname}: instrument nr {inst_nr}: sending command: {cmd_read}")
+        self.logger.debug(f"instrument nr {inst_nr}: sending command: {cmd_read}")
         if check_function is not None:
             if not check_function(inst_nr, context, cmd_read, check_len, expected_reply):
-                self.logger.error(f"{testname}: instrument nr {inst_nr}: reply check failed for command: {cmd_read}")
+                self.logger.error(f"instrument nr {inst_nr}: reply check failed for command: {cmd_read}")
                 return False
         else:
-            self.logger.error(f"{testname}: instrument nr {inst_nr}: no check_function defined")
+            self.logger.error(f"instrument nr {inst_nr}: no check_function defined")
             return False
         return self.check_errors(inst_nr, context)
 

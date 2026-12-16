@@ -3,6 +3,7 @@
 
 uint8_t input_lines, output_lines, input_data, output_data;
 bool te;
+unsigned int atn_acceptor_preparations;
 ieee488_config_t cfg = {.primary_address = 5, .use_eoi = true};
 ieee488_callbacks_t cb;
 
@@ -81,6 +82,32 @@ static void test_talk_turnaround(void) {
     input_lines = LINE(IFC);
     ieee488_poll();
     assert(!te && !ieee488_is_talker() && !output_lines);
+}
+
+static void test_atn_acceptor_fast_prepare(void) {
+    const unsigned int preparations = atn_acceptor_preparations;
+    edge(LINE(ATN));
+    assert(atn_acceptor_preparations == preparations + 1);
+    assert((output_lines & (LINE(NRFD) | LINE(NDAC))) == (LINE(NRFD) | LINE(NDAC)));
+
+    edge(0);
+    edge(LINE(ATN) | LINE(EOI));
+    assert(atn_acceptor_preparations == preparations + 1);
+}
+
+static void test_fast_atn_then_identify(void) {
+    ieee488_set_parallel_poll_local(true, 3, false);
+    input_lines = LINE(ATN);
+    ATN_ACCEPTOR_PREPARE();
+
+    // EOI arrives after the ISR's sample, while the ATN transition is being completed.
+    input_lines |= LINE(EOI);
+    ieee488_finish_atn_assertion();
+    assert(ieee488_device.last_atn && !ieee488_device.last_idy);
+    assert(!te && output_lines == (LINE(NRFD) | LINE(NDAC)));
+
+    edge(LINE(ATN) | LINE(EOI));
+    assert(ieee488_device.last_idy && te && output_data == 0x04 && !output_lines);
 }
 
 static void test_parallel_poll_edges(void) {
@@ -211,6 +238,12 @@ static void test_extended_talker_other_secondary_address(void) {
 
 int main(void) {
     ieee488_init();
+    test_atn_acceptor_fast_prepare();
+    input_lines = 0;
+    ieee488_reset(false);
+    test_fast_atn_then_identify();
+    input_lines = 0;
+    ieee488_reset(false);
     test_talk_turnaround();
     input_lines = 0;
     ieee488_reset(false);

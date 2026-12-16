@@ -298,6 +298,13 @@ bool ieee488_is_remote(void);
  */
 void ieee488_handle_atn_interrupt(void);
 
+/** @brief Finish a newly asserted ATN transition after the ISR prepared the acceptor.
+ *
+ * Requires bus-edge interrupts excluded and an ISR sample of ATN asserted and EOI released.
+ * A later edge is handled separately rather than resampling the bus here.
+ */
+void ieee488_finish_atn_assertion(void);
+
 #ifdef __cplusplus
 }
 #endif

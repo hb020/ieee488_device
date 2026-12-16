@@ -71,10 +71,10 @@ class P1Bench:
             raise AssertionError(f"{key}: {obs['observation']} ({capture})")
         if obs.get("verdict") != "pass":
             raise ValueError(f"{key}: review verdict must be pass or fail")
-        self.logger.info("REVIEWED %s: %s (%s)", key, obs["observation"], capture)
+        self.logger.info(f"REVIEWED {key}: {obs['observation']} ({capture})")
 
     def partial(self, key: str, actual: int) -> None:
-        self.logger.info("%s: RPC returned %d bytes", key, actual)
+        self.logger.info(f"{key}: RPC returned {actual:d} bytes")
         self.evidence(key, f"Count accepted data bytes on the GPIB trace and compare with RPC count {actual}")
         observed = self._observations[key].get("accepted_bytes")
         if type(observed) is not int or observed < 0:
@@ -87,13 +87,13 @@ class P1Bench:
             check()
         except IncompleteCheck as exc:
             self.report.incomplete += 1
-            self.logger.warning("INCOMPLETE %s: %s", name, exc)
+            self.logger.warning(f"INCOMPLETE {name}: {exc}")
         except (AssertionError, Vxi11Error) as exc:
             self.report.failed += 1
-            self.logger.error("FAIL %s: %s", name, exc)
+            self.logger.error(f"FAIL {name}: {exc}")
         else:
             self.report.passed += 1
-            self.logger.info("PASS %s", name)
+            self.logger.info(f"PASS {name}")
 
     @contextmanager
     def link(self, resource: str, *, core: Vxi11Core | None = None, lock: bool = False,
