@@ -40,19 +40,13 @@ Abbreviated usage:
 
 ```text
 python3 visatest -h
-usage: python3 visatest [-h] [-t {vxi11,hislip,socket,gateway}] [-p PORT]
-                        [-a ADDRESSES] [-V {py,ni,keysight,rs}]
-                        [-T TEST [TEST ...]] [-cs]
-                        [--protocol-gpib GPIB0::INTFC]
-                        [--protocol-console ASRL_RESOURCE]
-                        [--gateway-interface GATEWAY_INTERFACE]
-                        [--gateway-pass-control-address ADDRESS]
-                        [--gateway-isolated-bus]
-                        [--gateway-console ADDRESS=ASRL_RESOURCE]
-                        [--gateway-peer-server HOST] [--gateway-evidence JSON]
-                        [--gateway-run-id GATEWAY_RUN_ID]
-                        [-L {DEBUG,INFO,WARNING,ERROR,CRITICAL}] [-o FILE]
-                        [--discover [id]] [--info] [--attributes]
+
+usage: python3 visatest [-h] [-t {vxi11,hislip,socket,gateway}] [-p PORT] [-a ADDRESSES] [-V {py,ni,keysight,rs}]
+                        [-T TEST [TEST ...]] [-cs] [--protocol-gpib GPIB0::INTFC] [--protocol-console ASRL_RESOURCE]
+                        [--gateway-interface GATEWAY_INTERFACE] [--gateway-pass-control-address ADDRESS]
+                        [--gateway-isolated-bus] [--gateway-console ADDRESS=ASRL_RESOURCE] [--gateway-peer-server HOST]
+                        [--gateway-evidence JSON] [--gateway-run-id GATEWAY_RUN_ID] [-L {DEBUG,INFO,WARNING,ERROR,CRITICAL}]
+                        [-o FILE] [--discover [id]] [--info] [--attributes]
                         [device_ip]
 
 Test VXI-11.2 gateways and other VISA devices
@@ -68,7 +62,7 @@ options:
   -p, --port PORT       Override the port for socket or HiSLIP connections in tests 1–19 and --attributes.
                         Default: 0 uses the transport default (socket: 5025; HiSLIP: 4880).
   -a, --addresses ADDRESSES
-                        Bus addresses for all tests and --attributes, separated by ';'. Default: 0.
+                        Bus addresses for all tests and --attributes. If you specify multiple addresses, separate them by ';' and surround the entire set with quotes. Default: 0.
                         Use 'primary,secondary' for extended addressing (required by test 22).
                         Examples: '1' or '1;2,0;2,1'. Ignored for socket; normally 0 for HiSLIP and VXI-11.
   -V, --visa-provider {py,ni,keysight,rs}
@@ -101,11 +95,11 @@ options:
                         20 Protocol: REN clears lockout
                         21 Protocol: repeated serial poll RQS
                         22 Protocol: extended talker OSA
-                        23 Gateway: raw VXI-11.2 P1 check: clear, trigger and remote/local
-                        24 Gateway: raw VXI-11.2 P1 check: interrupts, SRQ and serial poll
-                        25 Gateway: raw VXI-11.2 P1 check: locks, timeouts and ordering
-                        26 Gateway: raw VXI-11.2 P1 check: errors, abort and disconnect recovery
-                        27 Gateway: raw VXI-11.2 P0 checks
+                        23 Gateway: raw VXI-11.2 P0 checks
+                        24 Gateway: raw VXI-11.2 P1 check: clear, trigger and remote/local
+                        25 Gateway: raw VXI-11.2 P1 check: interrupts, SRQ and serial poll
+                        26 Gateway: raw VXI-11.2 P1 check: locks, timeouts and ordering
+                        27 Gateway: raw VXI-11.2 P1 check: errors, abort and disconnect recovery
   -cs, --auto-chunk-size
                         Optional for long-transfer tests 11–12: adjust the chunk size for gateways that need it.
   --protocol-gpib GPIB0::INTFC
@@ -129,7 +123,7 @@ options:
                         Required with --gateway-evidence for tests 23–26: use the run ID from the manifest.
   -L, --log-level {DEBUG,INFO,WARNING,ERROR,CRITICAL}
                         Set logging verbosity for the runner, test modules and VISA backends. Default: INFO.
-  -o, --log-file FILE   Append log messages to FILE instead of logging to the console.
+  -o, --log-file FILE   Write log messages to FILE instead of logging to the console.
   --discover [id]       Discover VISA devices and exit without running numbered tests. Uses --log-level and --visa-provider.
                         Specify 'id' to also query *IDN?; this may disturb older devices.
   --info                Show available VISA providers and exit without running numbered tests (equivalent to pyvisa-info).
