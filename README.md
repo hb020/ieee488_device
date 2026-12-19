@@ -22,6 +22,7 @@
 - [Test tools](#test-tools)
     - [Tests 20–22: local GPIB protocol](#tests-2022-local-gpib-protocol)
     - [Tests 23–27: LAN gateway raw-RPC checks](#tests-2327-lan-gateway-raw-rpc-checks)
+      - [Evidence needed for a pass](#evidence-needed-for-a-pass)
 - [TODO](#todo)
 - [AI disclaimer](#ai-disclaimer)
 
@@ -415,12 +416,12 @@ For example, from the repository root:
 
 ```sh
 python3 tests/visatest 192.168.7.133 -t gateway -V py -a 5 \
-  --gateway-isolated-bus -T 26 --tshark en8 captures
+  --gateway-isolated-bus -T 26 --tshark en8 logs
 ```
 
-Replace `en8` with your actual interface. With `-T 0` only tests 23–26 are
-captured. Each gets a new gateway-filtered pcapng, including on a test failure
-or safety stop. No TShark installation is needed without the option.
+Replace `en8` with your actual interface, and `logs` with the directory in which to logs. 
+With `-T 0` only tests 23–26 are captured. Each gets a new gateway-filtered pcapng, including on a test failure
+or safety stop. If you do not use this option, no TShark installation is needed.
 
 #### Evidence needed for a pass
 
@@ -431,7 +432,7 @@ or safety stop. No TShark installation is needed without the option.
 | **25 — Ordering and timeouts** | For `same-target-order`, show overlapping LAN calls but noninterleaved GPIB transfers. For `partial-timeout-write`, count accepted GPIB data bytes. For `timeout-disable`, document the LAN facility and a bounded stall, release and recovery, or why the facility is not applicable. |
 | **26 — Recovery** | Count accepted GPIB bytes for `partial-timeout-read`, `partial-abort-read` and `partial-abort-write`. For `abort-exclusions`, show that destroy-link, enable-SRQ, unlock and queued work were not cancelled. For `device-io-errors`, induce a known device-side fault and distinguish error 17 from timeout. The two network checks below also need evidence. |
 
-**`--tshark-gateway-side` changes only test 26's `abort-reply-order` check.**
+**`--tshark-gateway-side` changes only test 26's `abort-reply-order` check.** Make sure to enable it only if the `--tshark` designated interface is directly connected to the gateway, in such a way that packet order is respected. Failure to do so can produce a misleading verdict.
 
 - `disconnect-channels`: an ordinary `--tshark` capture can establish teardown of the abort and interrupt channels after both core close and reset, and absence of stale callbacks during a fresh SRQ. The gateway-side flag is **not** needed.
 - `abort-reply-order`: for **both** an aborted read and an aborted write, the gateway must send the abort reply before the original operation's error-23 reply. With a gateway-link tap or an order-preserving mirror of its port, the flag lets the suite verify this automatically instead of requiring a separately reviewed trace. Full visibility at the client shows arrival order, not gateway send order.
