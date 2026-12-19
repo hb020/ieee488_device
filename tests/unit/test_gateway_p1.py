@@ -121,7 +121,7 @@ class LockRecoveryTests(unittest.TestCase):
         self.assertEqual(p.core.rpc.receive.call_count, 5)
 
     def test_interleaved_reads_are_not_serialized_even_when_each_count_is_right(self):
-        p = Mock(addresses=["5"], interface="gpib0")
+        p = Mock(addresses=["5"], interface="gpib0", tshark=None)
         other = Mock()
         p.connection.return_value = nullcontext(other)
         p.link.side_effect = [nullcontext(Link(i, 1024, 4000)) for i in (3, 4)]
@@ -173,7 +173,7 @@ class LockRecoveryTests(unittest.TestCase):
             (False, 23, 4, 0, None),
         ):
             with self.subTest(ready=ready, error=error, queued=queued_error):
-                p = Mock(addresses=["5"])
+                p = Mock(addresses=["5"], tshark=None)
                 p.peer.side_effect = [nullcontext(Link(i, 1024, 4000)) for i in (3, 9)]
                 p.link.return_value = nullcontext(Link(4, 1024, 4000))
                 p.core.generic.return_value = p.core.lock.return_value = 0
@@ -484,3 +484,12 @@ class SelectionTests(unittest.TestCase):
                         self.assertLogs(level="INFO"):
                     run.main()
                 self.assertEqual(calls, expected)
+
+            calls.clear()
+            with patch.object(run, "Capture") as capture, patch.object(adapter, "_assess_capture") as assess, \
+                    patch("sys.argv", ["visatest", "--gateway-isolated-bus", "-T", "0", "--tshark", "en0", "."]), \
+                    self.assertLogs(level="INFO"):
+                run.main()
+            self.assertEqual(calls, [23, 24, 25, 26, 27])
+            self.assertEqual([call.args[3] for call in capture.call_args_list], [23, 24, 25, 26])
+            self.assertEqual([call.args[1] for call in assess.call_args_list], [0, 1, 2, 3])

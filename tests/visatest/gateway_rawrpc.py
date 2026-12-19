@@ -163,6 +163,7 @@ class RpcClient:
     def __init__(self, sock: socket.socket):
         self.sock = sock
         self._next_xid = random.getrandbits(32)
+        self.last_xid: int | None = None
 
     @classmethod
     def connect(cls, host: str, port: int, timeout: float) -> "RpcClient":
@@ -207,6 +208,7 @@ class RpcClient:
 
         payload = bytes(message.data)
         self.sock.sendall(struct.pack(">I", 0x80000000 | len(payload)) + payload)
+        self.last_xid = xid
         if logger.isEnabledFor(logging.DEBUG):
             program_name, procedures = _RPC_NAMES.get(program, ("Unknown program", {}))
             procedure_name = "NULL" if procedure == 0 else procedures.get(procedure, "Unknown procedure")

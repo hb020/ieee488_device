@@ -312,6 +312,8 @@ def _serial_poll(p):
         _raise(core, interface, lid)
         with _pending_id(core, address, lid):
             error, _ = core.readstb(interface)
+            if p.tshark is not None:
+                p.tshark.note_call("interrupt.serial_poll_trace: interface poll", core.rpc, 13, interface, 8)
             require_error(error, 8, "device_readstb(interface) while SRQ high")
             _level(core, interface, 1)
             _poll(core, lid, 0x41)

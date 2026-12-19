@@ -99,6 +99,41 @@ Non-gateway types skip these five groups.
 | 25 — locking and ordering | Lock ownership, release-during-wait and timeout for lock-aware RPCs, nonzero lower bounds, staged I/O, pipelined same-core order, concurrent same-target reads. `--gateway-peer-server HOST` adds reachability/lock checks for a second server serving the same instrument. | `same-target-order`: trace overlapping same-target I/O and serialized handshakes. `partial-timeout-write`: independent byte count. `timeout-disable`: if supported, record the LAN facility, bounded stall/release and recovery; otherwise record the capability determination. No cross-device parallelism requirement. |
 | 26 — error and recovery | Invalid-link/unsupported/parameter cases, no-listener write, partial read timeout and active-link abort, queued operations and lock release, fresh-client I/O after both orderly close and client reset. | `partial-timeout-read`, `partial-abort-read`, `partial-abort-write`: count accepted bytes on the trace. `abort-reply-order`: capture at the gateway; receiving two streams on different threads is not evidence of transmit order. `abort-exclusions`, `disconnect-channels`, `device-io-errors`: verify operation-specific exceptions, released channel resources/no stale callbacks, and independent device-side faults. Use a gated peer where the built-in finite delays cannot stage the required transfer phase. |
 
+### Optional TShark capture
+
+`--tshark INTERFACE DIRECTORY` records a separate pcapng for each selected
+P1 group (23–26), starting before its portmapper lookup and stopping after
+the core connection closes. Other groups, including 27, are not captured.
+Select the capture interface with `tshark -D`; run with normal Wireshark
+capture permissions. The suite does not elevate privileges. It creates the
+directory if needed, uses unique filenames, and logs their paths. The capture
+filter is `host <gateway IPv4 address>`, not a fixed port: core, abort and
+reverse callback ports can vary. The files include instrument payloads.
+
+- **23:** Match the measured clear/trigger/remote/local calls and replies
+  by TCP endpoints, XID, procedure, link and error. Frame numbers identify
+  the LAN half for later GPIB correlation.
+- **24:** Identify the rejected interface serial poll and list captured TCP/UDP
+  SRQ callbacks and opaque handles. A pcap cannot prove an SRQ edge or the
+  absence of a physical serial poll.
+- **25:** Check that both same-target reads were outstanding on the wire;
+  identify the partial write timeout reply. Neither result proves physical
+  serialization or counts handshakes.
+- **26:** Identify the partial read timeout and evaluate `disconnect-channels`
+  on orderly close and reset, including which peer initiated each FIN/RST.
+  With capture enabled, after successful teardown a fresh subscription and
+  fixture SRQ exercise the stale-callback check while the old endpoint is
+  still reserved. For `abort-reply-order`, both the read and write aborts must
+  be identified. Add `--tshark-gateway-side` **only** if this interface is
+  observing gateway egress directly (for example a gateway-side tap). An
+  ordinary client capture does not establish transmit order across streams.
+
+Capture results never substitute for physical evidence. Missing or ambiguous
+wire observations cannot pass a check; a matching reviewed manifest can
+supplement an inconclusive observation, but cannot override an observed
+failure. `abort-exclusions` and `device-io-errors` still require separately
+staged conditions. A safety stop is not downgraded by capture analysis.
+
 `--gateway-evidence FILE --gateway-run-id ID` associates **reviewed external
 observations** with a bench run; it does not analyze a capture or turn a mock
 into conformance evidence. Use the same host, interface, ordered addresses and a

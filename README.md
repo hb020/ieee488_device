@@ -257,7 +257,7 @@ usage: python3 visatest [-h] [-t {vxi11,hislip,socket,gateway}] [-p PORT] [-a AD
                         [--gateway-interface GATEWAY_INTERFACE] [--gateway-pass-control-address ADDRESS]
                         [--gateway-isolated-bus] [--gateway-console ADDRESS=ASRL_RESOURCE] [--gateway-peer-server HOST]
                         [--gateway-evidence JSON] [--gateway-run-id GATEWAY_RUN_ID] [-L {DEBUG,INFO,WARNING,ERROR,CRITICAL}]
-                        [-o FILE] [--discover [id]] [--info] [--attributes]
+                        [--tshark INTERFACE DIRECTORY] [--tshark-gateway-side] [-o FILE] [--discover [id]] [--info] [--attributes]
                         [device_ip]
 
 Test VXI-11.2 gateways and other VISA devices
@@ -329,9 +329,24 @@ options:
   --gateway-peer-server HOST
                         Optional for test 25: supply a second LAN server for the cross-server lock check.
   --gateway-evidence JSON
-                        Supply reviewed capture evidence for P1 tests 23–26; checks missing evidence are incomplete.
+                        Supply a reviewed evidence manifest for tests 23–26; missing evidence leaves a check INCOMPLETE.
+                        Each entry needs a capture file, observation and verdict; partial transfers also need accepted_bytes.
+                          23: GPIB control commands/handshakes correlated with RPC requests and replies.
+                          24: physical SRQ edges and serial polls correlated with LAN callbacks.
+                          25: GPIB serialization, partial-write count and timeout-disable behavior or non-applicability.
+                          26: GPIB partial counts, abort exclusions, device I/O faults, channel teardown and abort reply order.
+                        TShark can supply the last two network observations; see the capture options below.
   --gateway-run-id GATEWAY_RUN_ID
-                        Required with --gateway-evidence for tests 23–26: use the run ID from the manifest.
+                        Required with --gateway-evidence for tests 23–26. The manifest must match this run ID,
+                        gateway host, GPIB interface and ordered device addresses. Not required for --tshark alone.
+  --tshark INTERFACE DIRECTORY
+                        Save one LAN pcapng per selected gateway evidence test (23–26). Off by default.
+                        A client capture can establish disconnect-channels in test 26, not gateway transmit order.
+                        No LAN capture replaces physical GPIB traces, fixture observations or controlled fault tests.
+  --tshark-gateway-side
+                        Let test 26 verify from the capture that the gateway sent the abort reply before error 23.
+                        Use only with a gateway-link tap or an order-preserving mirror of the gateway port.
+                        Seeing every reply at the client proves arrival order, not send order across TCP connections.
   -L, --log-level {DEBUG,INFO,WARNING,ERROR,CRITICAL}
                         Set logging verbosity for the runner, test modules and VISA backends. Default: INFO.
   -o, --log-file FILE   Write log messages to FILE instead of logging to the console.
@@ -394,9 +409,36 @@ use a supported HP instrument as its second SRQ requester.
 | **26 — Errors, abort, disconnect recovery** | One firmware fixture for slow transfers, abort and reconnect. | No second gateway or serial console. If a transfer finishes before the abort can be observed, a fixture that can pause at a byte boundary is needed for that check. |
 | **27 — P0 conformance** | One fixture minimum. Add secondary-addressed fixtures if you want to exercise extended addressing. | No second gateway required. For the final Pass Control check, add an independently controlled GPIB controller on the same bus. It may be another gateway or a local GPIB controller capable of accepting and restoring control; it is **not** another device running this firmware. |
 
-For P1 tests 23–26, checks requiring reviewed GPIB/RPC captures are incomplete
-without matching `--gateway-evidence` and `--gateway-run-id` inputs. See the
-[raw-RPC plan](docs/VXI-11_GATEWAY_RAWRPC_PLAN.md) for capture and recovery details.
+For optional LAN evidence, install Wireshark and select a capture interface
+(`tshark -D`; on macOS the runner also finds TShark inside Wireshark.app).
+For example, from the repository root:
+
+```sh
+python3 tests/visatest 192.168.7.133 -t gateway -V py -a 5 \
+  --gateway-isolated-bus -T 26 --tshark en8 captures
+```
+
+Replace `en8` with your actual interface. With `-T 0` only tests 23–26 are
+captured. Each gets a new gateway-filtered pcapng, including on a test failure
+or safety stop. No TShark installation is needed without the option.
+
+#### Evidence needed for a pass
+
+| Test | What the reviewed evidence must show |
+| --- | --- |
+| **23 — Control** | For each `control.{clear,trigger,remote,local}.{device,interface}` entry, correlate the RPC with the addressed GPIB commands and show that the last handshake preceded the reply, or that a rejected call caused no bus action. Fixture-effect checks separately need the peers and consoles listed above. |
+| **24 — SRQ** | For `interrupt.serial_poll_trace`, correlate LAN callbacks with physical SRQ edges (including overlapping requesters), the addressed serial poll and RQS acknowledgement. Show that the rejected interface poll (error 8) caused no GPIB poll. |
+| **25 — Ordering and timeouts** | For `same-target-order`, show overlapping LAN calls but noninterleaved GPIB transfers. For `partial-timeout-write`, count accepted GPIB data bytes. For `timeout-disable`, document the LAN facility and a bounded stall, release and recovery, or why the facility is not applicable. |
+| **26 — Recovery** | Count accepted GPIB bytes for `partial-timeout-read`, `partial-abort-read` and `partial-abort-write`. For `abort-exclusions`, show that destroy-link, enable-SRQ, unlock and queued work were not cancelled. For `device-io-errors`, induce a known device-side fault and distinguish error 17 from timeout. The two network checks below also need evidence. |
+
+**`--tshark-gateway-side` changes only test 26's `abort-reply-order` check.**
+
+- `disconnect-channels`: an ordinary `--tshark` capture can establish teardown of the abort and interrupt channels after both core close and reset, and absence of stale callbacks during a fresh SRQ. The gateway-side flag is **not** needed.
+- `abort-reply-order`: for **both** an aborted read and an aborted write, the gateway must send the abort reply before the original operation's error-23 reply. With a gateway-link tap or an order-preserving mirror of its port, the flag lets the suite verify this automatically instead of requiring a separately reviewed trace. Full visibility at the client shows arrival order, not gateway send order.
+
+Without TShark, provide both network observations in the manifest. With TShark, only conclusive measurements replace those entries; missing evidence leaves a check `INCOMPLETE`, and a reviewed pass cannot override a measured failure. Neither capture option waives any GPIB or fixture requirement.
+
+Pass reviewed evidence with `--gateway-evidence FILE --gateway-run-id ID`. The JSON must match the run ID, host, GPIB interface and **ordered** addresses. Each observation needs a `capture` path to a nonempty file (relative paths resolve from the manifest), an `observation` describing what was seen, and a `verdict` of `pass` or `fail`. The four partial-transfer entries also need `accepted_bytes`: a nonnegative integer counted from GPIB handshakes, not copied from the RPC reply. See the [manifest example](docs/VXI-11_GATEWAY_RAWRPC_PLAN.md#optional-tshark-capture).
 
 For a mixed bench, run test 24 separately (for example, `-a '5;7' -T 24`).
 It identifies instruments only at the listed addresses; it does not scan

@@ -19,6 +19,7 @@ class Bench:
 
     def __init__(self, *, udp=True):
         self.addresses = ["5", "6"]
+        self.tshark = None
         self.core = self
         route = Mock(family=socket.AF_INET)
         route.getsockname.return_value = ("127.0.0.1", 4100)

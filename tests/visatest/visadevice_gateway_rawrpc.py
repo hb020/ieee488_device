@@ -1,18 +1,40 @@
 import logging
 import struct
-from contextlib import closing
+from contextlib import ExitStack, closing
 
 from gateway_control import run_control
 from gateway_interrupt import identify_srq_peers, run_interrupt
 from gateway_locking import run_locking
 from gateway_p0 import run_gateway_rawrpc
 from gateway_p1_common import BenchUnsafe, P1Bench
+from gateway_tshark import CaptureError
 from gateway_rawrpc import (
     DEFAULT_TIMEOUT_MS, IncompleteCheck, RpcError, Vxi11Core, Vxi11Error, bus_status, expect_read, fixture_id,
     write_all,
 )
-from gateway_recovery import run_recovery
+from gateway_recovery import assess_recovery_capture, run_recovery
 from visadevice_base import visadevice_base
+
+
+def _assess_capture(bench: P1Bench, test: int):
+    capture = bench.tshark
+    assert capture is not None
+    try:
+        trace = capture.read()
+    except CaptureError as exc:
+        # Preserve a concurrent bus-safety STOP when this exit callback runs.
+        bench.report.failed += 1
+        bench.logger.error("FAIL TShark capture: %s", exc)
+        return
+    if test != 3 or capture.calls:
+        bench.case("TShark: measured RPC calls/replies (LAN evidence only)", lambda: trace.check_calls(capture))
+    if test == 1:
+        for number, transport, handle in trace.callbacks:
+            bench.logger.info("SRQ callback: frame %d, %s, handle %s", number, transport, handle)
+    if test == 2:
+        bench.case("TShark: same-target requests overlap (LAN evidence only)", lambda: trace.check_overlap(capture))
+    if test == 3:
+        assess_recovery_capture(bench, trace)
 
 
 class visadevice_gateway_rawrpc:
@@ -67,10 +89,13 @@ class visadevice_gateway_rawrpc:
                 if not sep or address not in addresses or not console or address in consoles or console in consoles.values():
                     raise ValueError(f"Expected a unique configured address=serial-resource, got {entry!r}")
                 consoles[address] = console
-            with closing(Vxi11Core(self.device_ip, DEFAULT_TIMEOUT_MS / 1000)) as core:
+            with ExitStack() as after_disconnect, closing(Vxi11Core(self.device_ip, DEFAULT_TIMEOUT_MS / 1000)) as core:
                 bench = P1Bench(core, self.device_ip, interface, addresses, self.visa_provider, consoles,
                                 self.options.get("gateway_evidence"), self.options.get("gateway_run_id"),
                                 self.options.get("gateway_peer_server"))
+                bench.tshark = self.options.get("tshark")
+                if bench.tshark is not None:
+                    after_disconnect.callback(_assess_capture, bench, test)
                 # Do not let a later group (notably P0's handoff) drive an
                 # unidentified fixture or a bus that failed the idle checks.
                 self.stop_bus = True

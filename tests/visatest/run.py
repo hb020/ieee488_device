@@ -23,6 +23,7 @@ import resource
 
 import pyvisa.util
 
+from gateway_tshark import Capture, CaptureError
 from visadevice_base import visadevice_base
 from visadevice_testsrq import visadevice_testsrq
 from visadevice_longrd import visadevice_longrd
@@ -40,6 +41,7 @@ import argparse
 import sys
 from contextlib import ExitStack
 from contextvars import ContextVar
+from pathlib import Path
 
 DEFAULT_IP = "192.168.7.116"
 DEFAULT_INST = 0
@@ -112,7 +114,7 @@ def _main(cleanup: ExitStack):
     raw_rpc = numbers_for(visadevice_gateway_rawrpc)
     lan_visa = numbers_for(*(t for t in testers if t not in (visadevice_protocol, visadevice_gateway_rawrpc)))
     raw_tests = _number_ranges(raw_rpc)
-    control_test, _, locking_test, _, p0_test = raw_rpc
+    control_test, interrupt_test, locking_test, recovery_test, p0_test = raw_rpc
     p1_tests = _number_ranges(raw_rpc[:-1])
     # all_tests = _number_ranges(numbers_for(*testers))
 
@@ -208,9 +210,24 @@ def _main(cleanup: ExitStack):
     parser.add_argument("--gateway-peer-server", metavar="HOST",
                         help=f"Optional for test {locking_test}: supply a second LAN server for the cross-server lock check.")
     parser.add_argument("--gateway-evidence", metavar="JSON",
-                        help=f"Supply reviewed capture evidence for P1 tests {p1_tests}; checks missing evidence are incomplete.")
+                        help=f"Supply a reviewed evidence manifest for tests {p1_tests}; missing evidence leaves a check INCOMPLETE.\n"
+                             "Each entry needs a capture file, observation and verdict; partial transfers also need accepted_bytes.\n"
+                             f"  {control_test}: GPIB control commands/handshakes correlated with RPC requests and replies.\n"
+                             f"  {interrupt_test}: physical SRQ edges and serial polls correlated with LAN callbacks.\n"
+                             f"  {locking_test}: GPIB serialization, partial-write count and timeout-disable behavior or non-applicability.\n"
+                             f"  {recovery_test}: GPIB partial counts, abort exclusions, device I/O faults, channel teardown and abort reply order.\n"
+                             "TShark can supply the last two network observations; see the capture options below.")
     parser.add_argument("--gateway-run-id",
-                        help=f"Required with --gateway-evidence for tests {p1_tests}: use the run ID from the manifest.")
+                        help=f"Required with --gateway-evidence for tests {p1_tests}. The manifest must match this run ID,\n"
+                             "gateway host, GPIB interface and ordered device addresses. Not required for --tshark alone.")
+    parser.add_argument("--tshark", nargs=2, metavar=("INTERFACE", "DIRECTORY"),
+                        help=f"Save one LAN pcapng per selected gateway evidence test ({p1_tests}). Off by default.\n"
+                             f"A client capture can establish disconnect-channels in test {recovery_test}, not gateway transmit order.\n"
+                             "No LAN capture replaces physical GPIB traces, fixture observations or controlled fault tests.")
+    parser.add_argument("--tshark-gateway-side", action="store_true",
+                        help=f"Let test {recovery_test} verify from the capture that the gateway sent the abort reply before error 23.\n"
+                             "Use only with a gateway-link tap or an order-preserving mirror of the gateway port.\n"
+                             "Seeing every reply at the client proves arrival order, not send order across TCP connections.")
     parser.add_argument(
         "-L",
         "--log-level",
@@ -250,6 +267,11 @@ def _main(cleanup: ExitStack):
 
     options = {}
     args = parser.parse_args()
+    if args.tshark_gateway_side and not args.tshark:
+        parser.error("--tshark-gateway-side requires --tshark")
+    if args.tshark and (args.type != "gateway" or args.info or args.discover is not False or args.attributes
+                        or not any(n == 0 or n in raw_rpc[:-1] for n in args.test) or not args.gateway_isolated_bus):
+        parser.error(f"--tshark requires --type gateway, --gateway-isolated-bus and a selected test in {p1_tests}")
     logprefix = ContextVar("logprefix", default="-")
 
     def add_logprefix(record: logging.LogRecord) -> bool:
@@ -376,7 +398,15 @@ def _main(cleanup: ExitStack):
         if global_test_nr not in tests_to_run and 0 not in tests_to_run:
             continue
         token = logprefix.set(f"{global_test_nr} {step}")
+        capture_stack = ExitStack()
         try:
+            if args.tshark and global_test_nr in raw_rpc[:-1]:
+                try:
+                    capture = Capture(args.tshark[0], Path(args.tshark[1]), device_ip,
+                                      global_test_nr, args.tshark_gateway_side)
+                    options["tshark"] = capture_stack.enter_context(capture)
+                except (CaptureError, OSError) as exc:
+                    parser.error(f"cannot start requested capture: {exc}")
             try:
                 t = tester(visa_provider, device_ip, addresses, resource_type, port, options)
             except Exception as e:
@@ -398,8 +428,18 @@ def _main(cleanup: ExitStack):
                 stopped = True
                 logger.error("Stopping remaining tests: the bus state could not be confirmed")
                 break
+        except CaptureError as exc:
+            logger.error("TShark: %s", exc)
+            sys.exit(1)
         finally:
-            logprefix.reset(token)
+            try:
+                capture_stack.close()
+            except CaptureError as exc:
+                logger.error("TShark: %s", exc)
+                sys.exit(1)
+            finally:
+                options.pop("tshark", None)
+                logprefix.reset(token)
 
     verdict = "OK" if ok else ("INCOMPLETE" if incomplete and not failed else "FAILED")
     extra = f", {incomplete} tests incomplete" if incomplete else ""

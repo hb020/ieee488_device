@@ -6,7 +6,8 @@ import struct
 import time
 from contextlib import closing, contextmanager
 
-from gateway_interrupt import _accept, _endpoint, expect_stream_closed
+from gateway_interrupt import _accept, _channel, _enable, _endpoint, _fixtures, _level, _poll, _raise, expect_stream_closed
+from gateway_tshark import Trace, flow
 from gateway_locking import LOCK_AWARE, _lock_request, _lock_response, _not_early, cleared_peer, partial_read_timeout
 from gateway_p1_common import P1Bench, require_error
 from gateway_rawrpc import (
@@ -99,6 +100,8 @@ def _abort_operation(p: P1Bench, writing: bool) -> None:
                 require_error(_abort(abort, unrelated.lid), 0, "abort unrelated valid link")
                 ready, _, _ = select.select([p.core.rpc.sock], [], [], 0.05)
             if not ready:
+                if p.tshark is not None:
+                    p.tshark.aborts["write" if writing else "read"] = (flow(p.core.rpc.sock), flow(abort.sock), xid, lid)
                 require_error(_abort(abort, lid), 0, "abort locked active link")
             response = XdrReader(p.core.rpc.receive(xid))
             _lock_response(13, p.core.rpc.receive(queued), 0)
@@ -135,14 +138,26 @@ def _abort_operation(p: P1Bench, writing: bool) -> None:
 
 
 @contextmanager
-def _disconnect_channels(core, host, link):
-    with RpcClient.connect(host, link.abort_port, 3) as abort, _endpoint(core) as (listener, gateway):
+def _disconnect_channels(p, core, link, reset):
+    with RpcClient.connect(p.host, link.abort_port, 3) as abort, _endpoint(core) as (listener, gateway):
         require_error(_abort(abort, link.lid), 0, "idle abort channel before disconnect")
         require_error(core.create_intr_chan(*listener.getsockname()), 0, "interrupt channel before disconnect")
         with _accept(listener, gateway) as callback:
+            if p.tshark is not None:
+                p.tshark.disconnects[reset] = flow(core.rpc.sock), flow(abort.sock), flow(callback)
             yield
             expect_stream_closed(callback, "interrupt channel after core disconnect")
             expect_stream_closed(abort.sock, "abort channel after core disconnect")
+            if p.tshark is not None:
+                # Keep the departed endpoint reserved while a fresh SRQ exercises subscription cleanup.
+                with _fixtures(p, 1) as (interface, peers), _endpoint(p.core) as endpoint, _channel(p.core, endpoint) as rx:
+                    lid = peers[0][1]
+                    _enable(p.core, lid, b"fresh")
+                    _raise(p.core, interface, lid)
+                    rx.expect(b"fresh")
+                    _poll(p.core, lid, 0x40)
+                    _level(p.core, interface, 0)
+                    p.tshark.probes[reset] = flow(rx.sock)
 
 
 def _reconnect(p: P1Bench, reset: bool) -> None:
@@ -150,7 +165,7 @@ def _reconnect(p: P1Bench, reset: bool) -> None:
     with closing(Vxi11Core(p.host, 3)) as departing:
         locked = departing.create_link(resource, lock=True)
         require_error(departing.enable_srq(locked.lid, True, b"departing"), 0, "enable before disconnect")
-        with p.link(resource) as witness, _disconnect_channels(departing, p.host, locked):
+        with p.link(resource) as witness, _disconnect_channels(p, departing, locked, reset):
             require_error(p.core.lock(witness.lid), 11, "witness observes old owner's lock")
             if reset:
                 departing.rpc.sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
@@ -165,6 +180,19 @@ def _reconnect(p: P1Bench, reset: bool) -> None:
         expect_read(fresh, peer.lid, 64, fixture_id(p.addresses[0]), 4)
 
 
+_WIRE_CHECKS = {
+    "abort-reply-order": "Compare send order on a common capture clock: abort reply precedes original error 23",
+    "disconnect-channels": "With active abort/interrupt channels, verify teardown/no stale callbacks on close and reset",
+}
+
+
+def assess_recovery_capture(p: P1Bench, trace: Trace) -> None:
+    capture = p.tshark
+    assert capture is not None
+    for key, check in (("abort-reply-order", trace.abort_order), ("disconnect-channels", trace.disconnect_channels)):
+        p.case(f"Ch.7 evidence: {key}", lambda: p.evidence(key, _WIRE_CHECKS[key], measured=lambda: check(capture)))
+
+
 def run_recovery(p: P1Bench) -> None:
     p.case("B.6 invalid/destroyed link matrix", lambda: _invalid_links(p))
     p.case("B.4/5 unsupported operations and parameter errors", lambda: _unsupported(p))
@@ -176,9 +204,10 @@ def run_recovery(p: P1Bench) -> None:
     for reset in (False, True):
         p.case(f"B.4.5 recovery after {'reset' if reset else 'orderly close'}", lambda reset=reset: _reconnect(p, reset))
     for key, check in (
-        ("abort-reply-order", "Compare send order on a common capture clock: abort reply precedes original error 23"),
+        ("abort-reply-order", _WIRE_CHECKS["abort-reply-order"]),
         ("abort-exclusions", "Observe destroy_link, enable_srq and unlock are not cancelled; queued work is unaffected"),
-        ("disconnect-channels", "With active abort/interrupt channels, verify teardown/no stale callbacks on close and reset"),
+        ("disconnect-channels", _WIRE_CHECKS["disconnect-channels"]),
         ("device-io-errors", "With a controllable peer, verify per-operation I/O error 17, independently of timeout"),
     ):
-        p.case(f"Ch.7 evidence: {key}", lambda key=key, check=check: p.evidence(key, check))
+        if p.tshark is None or key not in _WIRE_CHECKS:
+            p.case(f"Ch.7 evidence: {key}", lambda key=key, check=check: p.evidence(key, check))

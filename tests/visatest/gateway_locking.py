@@ -8,6 +8,7 @@ from contextlib import closing, contextmanager
 
 from gateway_control import restore_idle_bus
 from gateway_p1_common import BenchUnsafe, P1Bench, require_error
+from gateway_tshark import flow
 from gateway_rawrpc import (
     DOCMD_BUS_STATUS, PORTMAP_PROGRAM, PORTMAP_VERSION, VXI11_CORE_PROGRAM, VXI11_CORE_VERSION,
     IncompleteCheck, RpcAcceptError, Vxi11Core, Vxi11Error, XdrReader, XdrWriter, bus_status, fixture_id, write_all,
@@ -153,6 +154,8 @@ def _overlap(p: P1Bench) -> None:
             write_all(p.core, left.lid, b"RAWRD? 30\n", end=True)
             pending = [(core, core.rpc.submit(VXI11_CORE_PROGRAM, 1, 12, struct.pack(">iIIIii", lid, 16, 2000, 0, 0, 0)))
                        for core, lid in ((p.core, left.lid), (rival, right.lid))]
+            if p.tshark is not None:
+                p.tshark.overlap = [(flow(core.rpc.sock), xid) for core, xid in pending]
             records = []
             for core, xid in pending:
                 r = XdrReader(core.rpc.receive(xid))
@@ -207,6 +210,8 @@ def _io_timeout(p: P1Bench, mode: str) -> None:
             payload = b"RAW? " + bytes(range(96))
             start = time.monotonic_ns()
             error, count = p.core.device_write(lid, payload, end=True, io_timeout_ms=120)
+            if mode == "progressing write" and p.tshark is not None and error == 15:
+                p.tshark.note_call("partial-timeout-write", p.core.rpc, 11, lid, 15)
             if not error and count == len(payload):
                 _not_early(start, 120, mode)
                 raise IncompleteCheck("Finite transfer completed before the server timeout; use a gated stall")
@@ -228,6 +233,8 @@ def partial_read_timeout(p: P1Bench) -> None:
         write_all(p.core, peer.lid, b"RAWRD? 64\n", end=True)
         start = time.monotonic_ns()
         error, reason, data = p.core.device_read(peer.lid, 66, io_timeout_ms=240)
+        if p.tshark is not None and error == 15:
+            p.tshark.note_call("partial-timeout-read", p.core.rpc, 12, peer.lid, 15)
         _not_early(start, 240, "partial read")
         stream = bytes((37 * i + 11) & 255 for i in range(64)) + b"\r\n"
         if error == 0 and reason == 5 and data == stream:

@@ -81,14 +81,18 @@ def _distinct(addresses):
         raise IncompleteCheck("negative controls require distinct fixture addresses")
 
 
-def _wire(p, bus, proc, interface):
+def _wire(p, bus, proc, interface, key):
     if interface:
         if proc == TRIGGER:
             send_interface_commands(p.core, bus, _listeners(p.addresses[:2]))
         elif proc in (REMOTE, LOCAL):
             _reset_rl(p, bus)
             _line(p, bus, DOCMD_REN_CONTROL, proc == LOCAL)
-        require_error(p.core.generic(bus, proc), 8 if proc in (REMOTE, LOCAL) else 0, f"interface proc {proc}")
+        expected = 8 if proc in (REMOTE, LOCAL) else 0
+        result = p.core.generic(bus, proc)
+        if p.tshark is not None:
+            p.tshark.note_call(key, p.core.rpc, proc, bus, expected)
+        require_error(result, expected, f"interface proc {proc}")
         if proc in (REMOTE, LOCAL) and bus_status(p.core, bus, 1) != (proc == LOCAL):
             raise AssertionError("Rejected interface RPC changed REN")
     else:
@@ -99,7 +103,10 @@ def _wire(p, bus, proc, interface):
                 if proc == LOCAL:
                     _line(p, bus, DOCMD_REN_CONTROL, True)
                     send_interface_commands(p.core, bus, _listeners([address]) + LLO)
-            require_error(p.core.generic(link.lid, proc), 0, f"{address} proc {proc}")
+            result = p.core.generic(link.lid, proc)
+            if p.tshark is not None:
+                p.tshark.note_call(key, p.core.rpc, proc, link.lid, 0)
+            require_error(result, 0, f"{address} proc {proc}")
 
 
 def _status(p, lid, expected, address):
@@ -278,13 +285,14 @@ def run_control(p: P1Bench) -> None:
                 name = f"VXI-11.2 {rule} {operation} {kind}"
                 resource = p.interface if interface else f"{p.interface},{next(iter(p.addresses), '?')}"
                 error = 8 if interface and proc in (REMOTE, LOCAL) else 0
-                p.case(f"{name} {resource} RPC reply={error}", partial(_wire, p, bus, proc, interface))
+                key = f"control.{operation}.{kind}"
+                p.case(f"{name} {resource} RPC reply={error}", partial(_wire, p, bus, proc, interface, key))
                 check = (partial(_clear_effect, p, bus, interface) if proc == CLEAR else
                          partial(_serial_effect, p, bus, console, proc, interface))
                 peers = p.addresses if proc == CLEAR else _console_peers(p, proc, interface)[0]
                 p.case(f"{name} fixture effects on {peers}", check)
                 p.case(f"{name} bus/RPC capture", partial(
-                    p.evidence, f"control.{operation}.{kind}",
+                    p.evidence, key,
                     f"Correlate {observation} with the {resource} request/XID at the gateway; verify the mapped sequence "
                     "and its final handshake precede the reply, or no bus action for a rejected request.",
                 ))

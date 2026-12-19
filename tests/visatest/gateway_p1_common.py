@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from gateway_rawrpc import DEFAULT_TIMEOUT_MS, IncompleteCheck, Link, RpcError, Vxi11Core, Vxi11Error
+from gateway_tshark import Capture
 
 
 class BenchUnsafe(Exception):
@@ -40,6 +41,7 @@ class P1Bench:
         self.consoles = consoles
         self.peer_server = peer_server
         self.report = Results()
+        self.tshark: Capture | None = None
         self.logger = logging.getLogger("gateway_rawrpc")
         self._evidence_dir = Path(".")
         self._observations = {}
@@ -55,9 +57,19 @@ class P1Bench:
             self._observations = data["observations"]
             self._evidence_dir = path.parent
 
-    def evidence(self, key: str, description: str) -> None:
+    def evidence(self, key: str, description: str, *, measured: Callable[[], None] | None = None) -> None:
         """Report an independently reviewed bench observation, never infer it from RPC success."""
         obs = self._observations.get(key)
+        if measured is not None:
+            try:
+                measured()
+            except IncompleteCheck as exc:
+                if obs is None:
+                    raise IncompleteCheck(f"{key}: {exc}") from exc
+                self.logger.info("%s: %s; checking reviewed evidence", key, exc)
+            else:
+                if obs is None:
+                    return
         if obs is None:
             raise IncompleteCheck(f"{key}: {description}")
         if not isinstance(obs, dict) or not isinstance(obs.get("observation"), str) or not obs["observation"].strip():
