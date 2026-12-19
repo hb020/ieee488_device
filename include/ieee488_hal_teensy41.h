@@ -88,14 +88,9 @@ PIN   GPIOn-BITm  |  GPIOn-BITm    PIN
 // The NOE pin of the SN74LVC8T245 should be pulled high externally, but currently it is pulled low, which is an error.
 // TODO correct the NOE pullup for the SN74LVC8T245
 
-// The code here uses the SN75162 driver chip
+// The code here uses the SN75162 driver chip, but will work with the SN75161 as well, as this is device, not a controller that could live in a multi-controller environment.
 
 // all pins are on GPIO6
-
-// #define SN7516X_TE 25
-// #define SN7516X_DC 24
-// #define SN7516X_SC 0
-
 
 // // Data pin map
 
@@ -122,7 +117,7 @@ PIN   GPIOn-BITm  |  GPIOn-BITm    PIN
 #define SN7516X_DC_PIN 24
 #define SN7516X_SC_PIN 0
 
-// Not Output Enable for SN74LVC8T245, supposed to be pulled high externally
+// Not Output Enable for SN74LVC8T245, supposed to be pulled high externally (error in V1 HW, V2 has this corrected, no code change needed)
 #define DIO_NOE_PIN 36
 // Output Enable for TXS0108E, pulled low externally
 #define CTRL_OE_PIN 37

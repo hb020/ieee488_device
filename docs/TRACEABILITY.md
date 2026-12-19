@@ -38,7 +38,7 @@ build establish timing compliance: measure t2 and t5 at the bus connector
 Run the host role-transition and protocol regression tests with:
 
 ```sh
-cc -std=c11 -Itests/role_mock -Iinclude src/ieee488.c tests/test_roles.c -o /tmp/ieee488-test-roles
+cc -std=c11 -Itests/unit_c/role_mock -Iinclude src/ieee488.c tests/unit_c/test_roles.c -o /tmp/ieee488-test-roles
 /tmp/ieee488-test-roles
 ```
 

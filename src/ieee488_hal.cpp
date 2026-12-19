@@ -96,6 +96,7 @@ bool hal_init(void) {
   // The TXS pull-ups release these channels when the MCU stops sinking them.
   GPIO6_DR_CLEAR = NDAC_BITMASK | SRQ_BITMASK | EOI_BITMASK | DAV_BITMASK | NRFD_BITMASK;
 
+  // Set control pin initial states (do that before switching them to output to avoid glitched signals)
   SET_TE(false);
   SET_DC(true);
   SET_SC(false);
