@@ -35,7 +35,7 @@
 - For all tests that cannot be completed due to missing or incomplete instrument states, or missing device functionality, mark them as incomplete using the `IncompleteTest` exception.
 - Ensure that the `IncompleteTest` exception is raised with a concise message stating what can be done to complete the test, or a descriptive message indicating the reason for the incompleteness, as appropriate.
 - Wherever the test completeness cannot be determined, propose solutions or steps to resolve the uncertainty.
-- The goal of the `visatest` framework is to allow fully automated and reliable testing of instrument and gateway behavior, requiring as little manual intervention as possible while clearly indicating incomplete or uncertain test conditions. The use of external tools like sigrok-cli and tshark is encouraged to facilitate accurate and comprehensive test coverage.
+- The goal of the `visatest` framework with the ieee488_device project is to allow fully automated and reliable testing of instrument and gateway behavior, requiring as little manual intervention as possible while clearly indicating incomplete or uncertain test conditions. The use of external tools like sigrok-cli and tshark is encouraged to facilitate accurate and comprehensive test coverage.
 
 ## Ask and plan
 

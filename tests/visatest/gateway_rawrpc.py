@@ -496,6 +496,17 @@ def expect_read(
             )
 
 
+def fixture_count(core: Vxi11Core, lid: int, query: bytes = b"HOLDCMD?\n") -> int:
+    """Read a fixture counter; old firmware without the fault-injection commands leaves the test INCOMPLETE."""
+    write_all(core, lid, query, end=True)
+    error, _, data = core.device_read(lid, 64, term_char=10, io_timeout_ms=1000)
+    if error or not data.strip().isdigit():
+        write_all(core, lid, b"*CLS\n", end=True)
+        raise IncompleteTest(f"fixture did not answer {query.strip().decode()} (error {error}, {data!r}); reflash it "
+                             "with firmware that supports HOLDCMD and OFFBUS")
+    return int(data)
+
+
 def fixture_id(address: str) -> bytes:
     # The fixture reports its own primary[.secondary] in the serial-number field.
     serial = ".".join(str(int(part)) for part in address.split(","))

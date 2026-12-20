@@ -42,6 +42,13 @@ cc -std=c11 -Itests/unit_c/role_mock -Iinclude src/ieee488.c tests/unit_c/test_r
 /tmp/ieee488-test-roles
 ```
 
+Run the host regression for interrupted fixture replies with:
+
+```sh
+c++ -std=c++11 -Itests/unit_c/role_mock -Iinclude src/testdevice.cpp tests/unit_c/test_fixture_streams.cpp -o /tmp/ieee488-test-streams
+/tmp/ieee488-test-streams
+```
+
 ## Command table
 
 | Code | Message | Scope/action |

@@ -36,11 +36,16 @@ class Bench:
         self.bus_checks = {}
         self.fault = None
 
-    def case(self, name, op, bus=True):
+    def case(self, name, op, bus=True, checks=()):
         op()
 
-    def evidence(self, key, description):
+    def evidence(self, key, description, *, measured=None):
         self.keys.append(key)
+        if measured is not None:
+            try:
+                measured()
+            except IncompleteTest:
+                pass
 
     def bus_check(self, key, check):
         self.bus_checks[key] = check
@@ -179,6 +184,18 @@ class InterruptTests(unittest.TestCase):
         check(trace(*poll(0), *poll(0x41), *poll(1), *poll(0)))
         with self.assertRaisesRegex(AssertionError, r"\[5: 00, 5: 41, 5: 41, 5: 01, 5: 00\]"):  # interface error 8 also polled
             check(trace(*poll(0), *poll(0x41), *poll(0x41), *poll(1), *poll(0)))
+
+        # Item n spans samples 100n-100n+50; each poll has five items. SRQ is asserted before the second poll.
+        polls = (*poll(0), *poll(0x41), *poll(1), *poll(0))
+        srq = bench.bus_checks["interrupt.serial_poll_srq"]
+        srq(trace(*polls, srq=[(0, 1), (300, 0), (720, 1)]))
+        with self.assertRaisesRegex(AssertionError, r"\[LL, HH, HL, LL\]"):  # released only at the next poll
+            srq(trace(*polls, srq=[(0, 1), (300, 0), (1220, 1)]))
+        with self.assertRaisesRegex(AssertionError, "asserted 2 times"):
+            srq(trace(*polls, srq=[(0, 1), (300, 0), (720, 1), (1460, 0), (1480, 1)]))
+        gates = bench.bus_checks["interrupt.gates_srq"]
+        with self.assertRaisesRegex(AssertionError, r"\[HL\], expected \[HL, HL, HL, HL\]"):
+            gates(trace(*poll(0x40), srq=[(0, 1), (10, 0), (220, 1)]))
 
     def test_optional_udp_rejection_does_not_need_a_requester(self):
         bench = Bench(udp=False)

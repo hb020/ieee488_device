@@ -266,7 +266,7 @@ def run_locking(p: P1Bench) -> None:
         finally:
             restore_idle_bus(p, interface.lid, ren)
     p.case("B.2.2–3 core FIFO and program isolation", lambda: _ordering(p))
-    p.case("B.2.4 concurrent same-target I/O", lambda: _overlap(p))
+    p.case("B.2.4 concurrent same-target I/O", lambda: _overlap(p), checks=("same-target-order",))
     for mode in ("read", "stalled write", "progressing write"):
         p.case(f"B.4.2/B.6.19/27 {mode} timeout lower bound", lambda mode=mode: _io_timeout(p, mode))
     order = "Correlate overlapping same-target I/O on independent cores with noninterleaved bus actions"

@@ -85,7 +85,7 @@ class visadevice_testsrq(visadevice_base.visadevice_base):
         
         if (self.failed == 0):
             if self.incomplete:
-                self.logger.warning("INCOMPLETE")
+                self._log_incomplete_result()
             elif self.skipped == 0:
                 self.logger.info(f"OK")
             else:

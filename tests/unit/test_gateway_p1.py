@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "visatest"))
 from gateway_locking import _not_early, _ordering, _overlap
 from gateway_p1_common import BenchUnsafe, P1Bench, require_error
 from gateway_rawrpc import IncompleteTest, Link, RpcAcceptError, RpcClient, Vxi11Core, XdrReader
-from gateway_recovery import _abort_operation, _invalid_links, _no_listener, _reconnect
+from gateway_recovery import _abort_operation, _device_io_errors, _invalid_links, _no_listener, _reconnect
 
 
 def bench(core):
@@ -167,29 +167,74 @@ class LockRecoveryTests(unittest.TestCase):
                 _reconnect(p, False)
 
     def test_abort_distinguishes_completion_wrong_link_and_queued_cancellation(self):
-        for ready, error, count, queued_error, expected in (
-            (True, 0, 96, 0, IncompleteTest), (True, 23, 4, 0, AssertionError),
-            (True, 4, 0, 0, AssertionError), (False, 23, 4, 23, AssertionError),
-            (False, 23, 4, 0, None),
+        for ready, error, count, queued_error, excluded_error, expected in (
+            (True, 0, 96, 0, 0, IncompleteTest), (True, 23, 4, 0, 0, AssertionError),
+            (True, 4, 0, 0, 0, AssertionError), (False, 23, 4, 23, 0, AssertionError),
+            (False, 23, 4, 0, 23, AssertionError), (False, 23, 4, 0, 0, None),
         ):
-            with self.subTest(ready=ready, error=error, queued=queued_error):
+            with self.subTest(ready=ready, error=error, queued=queued_error, excluded=excluded_error):
                 p = Mock(addresses=["5"], tshark=None)
                 p.peer.side_effect = [nullcontext(Link(i, 1024, 4000)) for i in (3, 9)]
                 p.link.return_value = nullcontext(Link(4, 1024, 4000))
-                p.core.generic.return_value = p.core.lock.return_value = 0
+                p.core.generic.return_value = p.core.lock.return_value = p.core.destroy_link.return_value = 0
+                p.core.create_link.return_value = Link(11, 1024, 4000)
                 p.core.device_write.side_effect = lambda lid, data, **kw: (0, len(data))
-                p.core.rpc.receive.side_effect = (struct.pack(">iI", error, count), struct.pack(">iI", queued_error, 0))
+                p.core.rpc.receive.side_effect = (
+                    struct.pack(">iI", error, count), struct.pack(">iI", queued_error, 0),
+                    struct.pack(">i", 0), struct.pack(">i", excluded_error), struct.pack(">i", 0),
+                )
+                exclusions = {}
                 with patch("gateway_recovery.RpcClient.connect") as conn, \
                         patch("gateway_recovery.select.select", return_value=([1] if ready else [], [], [])), \
                         patch("gateway_recovery._abort", side_effect=lambda _, lid: 4 if lid == 9 else 0):
                     conn.return_value.__enter__.return_value.call.side_effect = RpcAcceptError(1)
                     if expected:
                         with self.assertRaises(expected):
-                            _abort_operation(p, writing=True)
+                            _abort_operation(p, True, exclusions)
                         p.partial.assert_not_called()
                     else:
-                        _abort_operation(p, writing=True)
+                        _abort_operation(p, True, exclusions)
                         p.partial.assert_called_once_with("partial-abort-write", 4, count=ANY)
+                # Only an abort that cancelled the transfer measures the exclusions.
+                measured = error == 23 and not queued_error and ready is False
+                self.assertEqual("write" in exclusions, measured)
+                if measured:
+                    self.assertEqual(exclusions["write"] is None, not excluded_error)
+                procs = [call.args[2] for call in p.core.rpc.submit.call_args_list]
+                self.assertEqual(procs, [11, 13, 20, 19, 23])
+                p.core.destroy_link.assert_called_once_with(11)
+    def test_off_bus_device_must_report_io_errors_not_success_or_a_late_timeout(self):
+        for write, read, delay, expected in (
+            (17, 15, 0.0, None), (17, 17, 0.0, None), (0, 15, 0.0, "reported success"),
+            (15, 15, 0.0, "error 17, got 15"), (17, 0, 0.0, "device_read .* returned 0"),
+            (17, 15, 1.2, "disguised"), (17, 15, -3.0, "outlasted"),
+        ):
+            with self.subTest(write=write, read=read, delay=delay):
+                now = [100.0]
+                p = Mock(addresses=["5"])
+                p.peer.return_value = nullcontext(Link(3, 1024, 4000))
+                p.core.device_read.side_effect = [(0, 4, b"0\n"), (read, 0, b"")]
+                p.core.readstb.return_value = (15, 0)
+                # A negative delay makes the trigger and clear each take 3 s instead.
+                p.core.generic.side_effect = lambda *a, **k: now.__setitem__(0, now[0] + max(0, -delay)) or 0
+
+                def device_write(lid, data, end, io_timeout_ms):
+                    if data == b"*IDN?\n" and p.core.generic.call_count == 0:
+                        now[0] += max(0, delay)
+                        return write, 0
+                    return 0, len(data)
+                p.core.device_write.side_effect = device_write
+                with patch("gateway_recovery.time.monotonic", side_effect=lambda: now[0]), \
+                        patch("gateway_recovery.time.sleep", side_effect=lambda s: now.__setitem__(0, now[0] + s)), \
+                        patch("gateway_recovery.expect_read") as recovered:
+                    if expected:
+                        with self.assertRaisesRegex(IncompleteTest if expected == "outlasted" else AssertionError,
+                                                    expected):
+                            _device_io_errors(p)
+                    else:
+                        _device_io_errors(p)
+                        recovered.assert_called_once()
+                        self.assertGreater(now[0], 105.0)  # Waited for the fixture to return to the bus.
 
 
 class SelectionTests(unittest.TestCase):

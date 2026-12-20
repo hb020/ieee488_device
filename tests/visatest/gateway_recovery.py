@@ -10,12 +10,15 @@ from gateway_interrupt import _accept, _channel, _enable, _endpoint, _fixtures, 
 from gateway_tshark import Trace, flow
 from gateway_locking import LOCK_AWARE, _lock_request, _lock_response, _not_early, cleared_peer, partial_read_timeout
 from gateway_gpib_decode import accepted_read, accepted_write
-from gateway_p1_common import P1Bench, require_error
+from gateway_p1_common import BenchUnsafe, P1Bench, require_error
 from gateway_rawrpc import (
     DOCMD_BUS_STATUS, DOCMD_SEND_COMMAND, VXI11_ASYNC_PROGRAM, VXI11_CORE_PROGRAM, IncompleteTest, RpcAcceptError, RpcClient,
-    Vxi11Core, XdrReader, XdrWriter, bus_status, expect_read, fixture_id, send_interface_commands, write_all,
-    decode_error,
+    Vxi11Core, XdrReader, XdrWriter, bus_status, expect_read, fixture_count, fixture_id, send_interface_commands,
+    write_all, decode_error,
 )
+
+OFFBUS_MS = 5000  # Fixture time off the bus; every staged operation must finish within it.
+OFFBUS_SETTLE_S = 0.2  # The fixture leaves the bus 50 ms after OFFBUS, once the gateway has unaddressed it.
 
 def _abort(client: RpcClient, lid: int) -> int:
     return decode_error(client.call(VXI11_ASYNC_PROGRAM, 1, 1, struct.pack(">i", lid)))
@@ -60,9 +63,34 @@ def _no_listener(p: P1Bench) -> None:
             send_interface_commands(p.core, lid, b"\x5f\x3f")
 
 
-def _abort_operation(p: P1Bench, writing: bool) -> None:
+def _excluded_calls(p: P1Bench, lid: int, extra: int) -> list[tuple[str, int]]:
+    """Submit RPCs that device_abort must not cancel (VXI-11 B.6.106–109), queued behind the transfer."""
+    srq = XdrWriter()
+    srq.int(lid)
+    srq.boolean(False)
+    srq.opaque(b"")
+    return [(name, p.core.rpc.submit(VXI11_CORE_PROGRAM, 1, proc, args)) for name, proc, args in (
+        ("device_enable_srq", 20, bytes(srq.data)),
+        ("device_unlock", 19, struct.pack(">i", lid)),
+        ("destroy_link (another link)", 23, struct.pack(">i", extra)),
+    )]
+
+
+@contextmanager
+def _spare_link(p: P1Bench, address: str):
+    """A link whose destroy_link is queued during the test; destroy it here only if that never ran."""
+    lid = p.core.create_link(f"{p.interface},{address}").lid
+    try:
+        yield lid
+    finally:
+        if p.core.destroy_link(lid) not in (0, 4):
+            raise BenchUnsafe(f"Could not confirm release of spare link {lid}")
+
+
+def _abort_operation(p: P1Bench, writing: bool, exclusions: dict[str, Exception | None] | None = None) -> None:
     address = p.addresses[0]
-    with p.peer(address) as device, p.link(p.interface) as unrelated, cleared_peer(p.core, device.lid):
+    with (p.peer(address) as device, p.link(p.interface) as unrelated, _spare_link(p, address) as extra,
+          cleared_peer(p.core, device.lid)):
         lid = device.lid
         write_all(p.core, lid, b"EOS\n", end=True)
         write_all(p.core, lid, b"SLOWWR 80\n" if writing else b"SLOWRD 80\n", end=True)
@@ -94,6 +122,7 @@ def _abort_operation(p: P1Bench, writing: bool) -> None:
             # Unlike unlock, a serial poll is abortable if active. It must not be
             # cancelled along with the transfer just because it was already queued.
             queued = p.core.rpc.submit(VXI11_CORE_PROGRAM, 1, 13, _lock_request(13, lid, False, 0))
+            excluded = _excluded_calls(p, lid, extra)
             # Bounded time for the fixture to transfer a prefix. Confirm it
             # actually did so below; scheduling a client thread isn't evidence.
             ready, _, _ = select.select([p.core.rpc.sock], [], [], 0.30)
@@ -106,6 +135,7 @@ def _abort_operation(p: P1Bench, writing: bool) -> None:
                 require_error(_abort(abort, lid), 0, "abort locked active link")
             response = XdrReader(p.core.rpc.receive(xid))
             _lock_response(13, p.core.rpc.receive(queued), 0)
+            excluded_errors = [(name, decode_error(p.core.rpc.receive(xid))) for name, xid in excluded]
             error = response.int()
             if writing:
                 count = response.uint()
@@ -133,6 +163,16 @@ def _abort_operation(p: P1Bench, writing: bool) -> None:
             if ready and error == 23:
                 raise AssertionError("Transfer was cancelled before a same-link abort was issued")
             require_error(error, 23, "original transfer")
+            outcome = None
+            for name, excluded_error in excluded_errors:
+                if excluded_error:
+                    outcome = AssertionError(f"{name} queued behind the aborted transfer returned error "
+                                             f"{excluded_error}; device_abort must not cancel it (VXI-11 B.6.106–109)")
+                    break
+            if exclusions is not None:
+                exclusions["write" if writing else "read"] = outcome
+            if outcome is not None:
+                raise outcome
             if not 0 < count < total:
                 raise IncompleteTest("no partial transfer remained at abort; gate the peer at a byte boundary")
             if writing:
@@ -140,6 +180,49 @@ def _abort_operation(p: P1Bench, writing: bool) -> None:
                           count=lambda trace: accepted_write(trace, address, payload, lead=b"RAW? "))
             else:
                 p.partial("partial-abort-read", count, count=lambda trace: accepted_read(trace, address, expected))
+
+
+def _device_io_errors(p: P1Bench) -> None:
+    """With the fixture off the bus, operations report device I/O error 17 or a timeout, never success.
+
+    A write has no listener once the gateway's ENOL check runs, so it must fail with 17 well before
+    its own io_timeout; a read or poll of an absent talker may fail either way.
+    """
+    address = p.addresses[0]
+    core = p.core
+    with p.peer(address) as device:
+        lid = device.lid
+        fixture_count(core, lid)
+        write_all(core, lid, f"OFFBUS {OFFBUS_MS}\n".encode(), end=True)
+        back = time.monotonic() + OFFBUS_MS / 1000
+        time.sleep(OFFBUS_SETTLE_S)
+        start = time.monotonic()
+        error, size = core.device_write(lid, b"*IDN?\n", end=True, io_timeout_ms=1500)
+        elapsed = time.monotonic() - start
+        p.logger.info(f"write to an absent device: error {error}, {size} bytes after {elapsed * 1000:.0f} ms")
+        if error == 0:
+            raise AssertionError(f"device_write to a device off the bus reported success ({size} bytes)")
+        require_error(error, 17, "device_write to a device off the bus (IEEE 488.2 §15.2 no listener)")
+        if elapsed >= 1.0:
+            raise AssertionError(f"device I/O error 17 came after {elapsed:.2f} s, as a disguised 1.5 s timeout")
+        for name, call in (("device_read", lambda: core.device_read(lid, 64, io_timeout_ms=500)[0]),
+                           ("device_readstb", lambda: core.readstb(lid, io_timeout_ms=500)[0])):
+            result = call()
+            p.logger.info(f"{name} from an absent device: error {result}")
+            if result not in (15, 17):
+                raise AssertionError(f"{name} from a device off the bus returned {result}, expected 15 or 17")
+        for proc, name in ((14, "device_trigger"), (15, "device_clear")):
+            # The bus has no acceptor; IEEE 488.1 allows a controller to complete a command byte regardless.
+            result = core.generic(lid, proc, io_timeout_ms=500)
+            p.logger.info(f"{name} with the device off the bus: error {result}")
+            if result not in (0, 15, 17):
+                raise AssertionError(f"{name} with the device off the bus returned {result}, expected 0, 15 or 17")
+        if time.monotonic() >= back:
+            raise IncompleteTest(f"the operations outlasted the fixture's {OFFBUS_MS} ms off the bus")
+        time.sleep(max(0.0, back - time.monotonic()) + 0.3)
+        write_all(core, lid, b"EOS\n", end=True)
+        write_all(core, lid, b"*IDN?\n", end=True)
+        expect_read(core, lid, 64, fixture_id(address), 4)
 
 
 @contextmanager
@@ -199,14 +282,42 @@ def assess_recovery_capture(p: P1Bench, trace: Trace) -> None:
                bus=False)
 
 
+def _outcome(outcomes: dict[str, Exception | None], key: str, check) -> None:
+    outcomes[key] = IncompleteTest("the case did not finish")
+    try:
+        check()
+    except (AssertionError, IncompleteTest) as exc:
+        outcomes[key] = exc
+        raise
+    outcomes[key] = None
+
+
 def run_recovery(p: P1Bench) -> None:
+    exclusions: dict[str, Exception | None] = {}
+    outcomes: dict[str, Exception | None] = {}
     p.case("B.6 invalid/destroyed link matrix", lambda: _invalid_links(p))
     p.case("B.4/5 unsupported operations and parameter errors", lambda: _unsupported(p))
     p.case("IEEE 488.2 15.2 no-listener indication", lambda: _no_listener(p))
     p.case("B.6.27/30 read timeout reason and partial bytes", lambda: partial_read_timeout(p))
     for writing in (False, True):
         name = "write" if writing else "read"
-        p.case(f"B.2.5/6.106–109 abort partial {name}", lambda writing=writing: _abort_operation(p, writing))
+        p.case(f"B.2.5/6.106–109 abort partial {name}",
+               lambda writing=writing: _abort_operation(p, writing, exclusions))
+    p.case("IEEE 488.2 15.2 device I/O errors with the fixture off the bus",
+           lambda: _outcome(outcomes, "device-io-errors", lambda: _device_io_errors(p)), bus=False)
+
+    def exclusions_measured() -> None:
+        if not exclusions:
+            raise IncompleteTest("no transfer was aborted with the excluded RPCs queued behind it")
+        for outcome in exclusions.values():
+            if outcome is not None:
+                raise outcome
+
+    def io_errors_measured() -> None:
+        outcome = outcomes.get("device-io-errors", IncompleteTest("the off-bus case did not run"))
+        if outcome is not None:
+            raise outcome
+    measured = {"abort-exclusions": exclusions_measured, "device-io-errors": io_errors_measured}
     for reset in (False, True):
         p.case(f"B.4.5 recovery after {'reset' if reset else 'orderly close'}", lambda reset=reset: _reconnect(p, reset))
     for key, check in (
@@ -216,4 +327,5 @@ def run_recovery(p: P1Bench) -> None:
         ("device-io-errors", "With a controllable peer, verify per-operation I/O error 17, independently of timeout"),
     ):
         if p.tshark is None or key not in _WIRE_CHECKS:
-            p.case(f"Ch.7 evidence: {key}", lambda key=key, check=check: p.evidence(key, check), bus=False)
+            p.case(f"Ch.7 evidence: {key}", lambda key=key, check=check: p.evidence(
+                key, check, measured=measured.get(key)), bus=False)

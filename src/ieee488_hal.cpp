@@ -113,7 +113,7 @@ FASTRUN static void bus_gpio_isr(void) {
   const uint32_t edges = GPIO6_ISR & (ATN_BITMASK | EOI_BITMASK);
   if (edges) {
     GPIO6_ISR = edges;
-    if ((edges & ATN_BITMASK) && !ieee488_device.last_atn &&
+    if ((edges & ATN_BITMASK) && !ieee488_device.last_atn && !ieee488_device.offline &&
         (GPIO6_PSR & (ATN_BITMASK | EOI_BITMASK)) == EOI_BITMASK) {
       ATN_ACCEPTOR_PREPARE();
       ieee488_finish_atn_assertion();

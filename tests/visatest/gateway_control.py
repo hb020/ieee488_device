@@ -1,5 +1,6 @@
 """Live test 23: VXI-11.2 B.4.5–12, on an isolated IEEE-488 fixture bus."""
 
+import random
 import time
 from contextlib import ExitStack, contextmanager
 from functools import cache, partial
@@ -10,8 +11,8 @@ from pyvisa.resources import SerialInstrument
 from gateway_gpib_decode import DCL, GET as GET_CMD, GTL, LLO as LLO_CMD, SDC, UNL, UNT, GpibTrace, parse_address
 from gateway_p1_common import BenchUnsafe, P1Bench, require_error
 from gateway_rawrpc import (
-    DOCMD_ATN_CONTROL, DOCMD_REN_CONTROL, IncompleteTest, READ_END, RpcError, Vxi11Error, bus_status, expect_docmd,
-    expect_read, fixture_id, send_interface_commands, write_all,
+    DEFAULT_TIMEOUT_MS, DOCMD_ATN_CONTROL, DOCMD_REN_CONTROL, IncompleteTest, READ_END, RpcError, Vxi11Error, bus_status, expect_docmd,
+    expect_read, fixture_count, fixture_id, send_interface_commands, write_all,
 )
 from visadevice_base import visadevice_base
 
@@ -21,6 +22,11 @@ UNADDRESS = b"\x3f\x5f"  # UNL, UNT
 LLO, GET = b"\x11", b"\x08"
 RL = {"Remote", "Local", "Remote lockout", "Local lockout"}
 WINDOW = 0.4  # Bounded collection window (including silence on excluded consoles).
+HOLDS_MS = (100, 400, 800)  # Fixture NDAC holds on the mapped command byte, run in random order.
+HOLD_SLACK_S = 0.002  # Timer granularity of the fixture's millisecond hold and the host clock.
+# The command byte whose handshake must complete before the reply (VXI-11.2 B.4.5–12).
+HELD = {(CLEAR, False): SDC, (CLEAR, True): DCL, (TRIGGER, False): GET_CMD, (TRIGGER, True): GET_CMD,
+        (REMOTE, False): LLO_CMD, (LOCAL, False): GTL}
 
 # Procedure, interface-link?, rule, operation, externally reviewed bus observation.
 MAPPINGS = (
@@ -139,6 +145,56 @@ def _wire(p, bus, proc, interface, key):
             if p.tshark is not None:
                 p.tshark.note_call(key, p.core.rpc, proc, link.lid, 0)
             require_error(result, 0, f"{address} proc {proc}")
+
+
+def _setup(p, bus, proc, interface, address):
+    """Recreate the bus state _wire uses before the RPC, without the fixture link's own addressing."""
+    if interface and proc == TRIGGER:
+        send_interface_commands(p.core, bus, _listeners(p.addresses[:2]))
+    elif not interface and proc in (REMOTE, LOCAL):
+        _reset_rl(p, bus)
+        if proc == LOCAL:
+            _line(p, bus, DOCMD_REN_CONTROL, True)
+            send_interface_commands(p.core, bus, _listeners([address]) + LLO)
+
+
+def _ordering(p, bus, proc, interface, *, holds=HOLDS_MS, clock=time.monotonic, shuffle=random.shuffle):
+    """The reply waits for the mapped command's handshake: the fixture holds NDAC on it for a known time.
+
+    Timing the RPC against holds of different lengths shows the gateway did not reply until the byte
+    was accepted, without a trace on the gateway's side of the network.
+    """
+    address = _require_peer(p.addresses)
+    code = HELD[proc, interface]
+    order = list(holds)
+    shuffle(order)
+    margins = []
+    with p.peer(address) as fixture:
+        fixture_count(p.core, fixture.lid)
+        target = bus if interface else fixture.lid
+        for hold in order:
+            write_all(p.core, fixture.lid, f"HOLDCMD {code} {hold}\n".encode(), end=True)
+            try:
+                _setup(p, bus, proc, interface, address)
+                started = clock()
+                error = p.core.generic(target, proc, io_timeout_ms=hold + DEFAULT_TIMEOUT_MS)
+                elapsed = clock() - started
+            finally:
+                count = fixture_count(p.core, fixture.lid)
+                if not count:
+                    write_all(p.core, fixture.lid, b"HOLDCMD 0 0\n", end=True)
+            if not count:
+                raise IncompleteTest(f"the gateway sent no {code:#04x} to {address}; see the bus sequence check")
+            if error:
+                raise IncompleteTest(f"proc {proc} returned error {error} during a {hold} ms handshake hold; the "
+                                     "gateway's bus timeout may be shorter than the hold")
+            margin = elapsed - hold / 1000
+            margins.append(margin)
+            p.logger.info(f"proc {proc}: reply {elapsed * 1000:.1f} ms after the request, {hold} ms hold")
+            if margin < -HOLD_SLACK_S:
+                raise AssertionError(f"proc {proc} replied {elapsed * 1000:.1f} ms after the request, before the "
+                                     f"{code:#04x} handshake held for {hold} ms completed (VXI-11.2 B.4.5–12)")
+    p.logger.info(f"proc {proc}: reply {min(margins) * 1000:.1f}–{max(margins) * 1000:.1f} ms after the handshake")
 
 
 def _status(p, lid, expected, address):
@@ -283,7 +339,28 @@ def _serial_effect(p, bus, console, proc, interface):
                               "map each to its own console with --gateway-console")
 
 
+def _held_case(p, bus, proc, interface, key, held):
+    held[key] = IncompleteTest("the handshake-ordering case did not finish")
+    try:
+        _ordering(p, bus, proc, interface)
+    except (AssertionError, IncompleteTest) as exc:
+        held[key] = exc
+        raise
+    held[key] = None
+
+
+def _measured(p, key, description, held, rejected):
+    """The decoded bus sequence, plus (unless rejected) the reply's wait for the held final handshake."""
+    p.bus_result(f"{key}.sequence", description)()
+    if rejected:
+        return
+    outcome = held.get(key, IncompleteTest("the handshake-ordering case did not run"))
+    if outcome is not None:
+        raise outcome
+
+
 def run_control(p: P1Bench) -> None:
+    held: dict[str, Exception | None] = {}
     with ExitStack() as stack:
         bus = stack.enter_context(p.interface_link()).lid
         initial_ren = bus_status(p.core, bus, 1)
@@ -325,10 +402,14 @@ def run_control(p: P1Bench) -> None:
                          partial(_serial_effect, p, bus, console, proc, interface))
                 peers = p.addresses if proc == CLEAR else _console_peers(p, proc, interface)[0]
                 p.case(f"{name} fixture effects on {peers}", check)
+                if not error:
+                    p.case(f"{name} reply after the held {HELD[proc, interface]:#04x} handshake",
+                           partial(_held_case, p, bus, proc, interface, key, held), bus=False)
+                description = (f"Correlate {observation} with the {resource} request/XID at the gateway; verify the "
+                               "mapped sequence and its final handshake precede the reply, or no bus action for a "
+                               "rejected request.")
                 p.case(f"{name} bus/RPC capture", partial(
-                    p.evidence, key,
-                    f"Correlate {observation} with the {resource} request/XID at the gateway; verify the mapped sequence "
-                    "and its final handshake precede the reply, or no bus action for a rejected request.",
+                    p.evidence, key, description, measured=partial(_measured, p, key, description, held, bool(error)),
                 ), bus=False)
         finally:
             restore_idle_bus(p, bus, initial_ren)

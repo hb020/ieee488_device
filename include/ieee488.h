@@ -158,6 +158,20 @@ typedef struct {
      */
     void (*command_seen)(uint8_t command, bool before);
 
+    /** @brief Postpone completion of an accepted byte (test fixture fault injection).
+     *
+     * Called after the byte was processed and before NDAC is released, then on each
+     * poll for as long as it returns true. NRFD and NDAC stay asserted meanwhile, which
+     * stretches the acceptor handshake (AH1, 2.4) without blocking the main loop.
+     * The hold ends early when ATN changes or IFC resets the interface.
+     *
+     * @param byte The accepted byte.
+     * @param atn True for a command (ATN) byte, false for a data byte.
+     * @param first True on the first call for this byte.
+     * @return true to keep NDAC asserted for now.
+     */
+    bool (*accept_hold)(uint8_t byte, bool atn, bool first);
+
 } ieee488_callbacks_t;
 
 // Force the enums in 1 byte each, so that the need for atomic access is reduced.
@@ -228,6 +242,10 @@ typedef struct ieee488_device {
     volatile uint8_t last_atn, last_idy;            // the last states of the interface messages.
     bool last_addressed;                                      // true if the device was last addressed, false otherwise.
     volatile uint8_t restart_loop;                            // true if the main loop should be restarted, false otherwise.
+    bool accept_held;                                         // true while accept_hold() postpones NDAC release.
+    uint8_t held_byte;                                        // the byte whose handshake is held.
+    bool held_atn;                                            // true if the held byte is a command byte.
+    volatile bool offline;                                    // true while the device ignores the bus, see ieee488_set_offline().
 } ieee488_device_t;
 
 extern ieee488_device_t ieee488_device;  // The global IEEE 488.1-1987 device instance. To be used only by ieee488.c, or for debugging.
@@ -291,6 +309,15 @@ bool ieee488_is_listener(void);
  * @return true if the device is in remote mode, false otherwise.
  */
 bool ieee488_is_remote(void);
+
+/** @brief Take the device off the bus, or bring it back (test fixture fault injection).
+ *
+ * Offline, the device releases every line it drives and ignores ATN, IFC, data and
+ * polls, as if it were disconnected. Back online it starts unaddressed, like after
+ * power-on, while remote/local and parallel poll configuration are kept.
+ * @param offline true to go offline, false to return.
+ */
+void ieee488_set_offline(bool offline);
 
 /** @brief Handle an ATN or EOI edge interrupt.
  *

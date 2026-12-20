@@ -94,10 +94,10 @@ Non-gateway types skip these five groups.
 
 | Test | Software checks | Additional bench evidence |
 |---|---|---|
-| 23 — device control | Clearable status on peers, selected versus universal effects, trigger counts and remote/local state observations, including rejected interface operations. | Separate `--gateway-console ADDRESS=ASRL_RESOURCE` per observed peer; use three peers for the multi-listener negative control. Capture the eight device/interface sequences and RPC completion (`control.{clear,trigger,remote,local}.{device,interface}`). |
-| 24 — interrupts | TCP channel establishment/teardown/errors, one-way callback framing and exact handles/counts, late enable, overlapping requesters, full serial-poll byte, optional UDP. | Allow return connections from the selected gateway to the client's core-facing IPv4 address. Use two peers for overlapping requests. `interrupt.serial_poll_trace` correlates callback and SRQ edges, serial-poll handshakes and absence of an interface poll. |
+| 23 — device control | Clearable status on peers, selected versus universal effects, trigger counts and remote/local state observations, including rejected interface operations. | Separate `--gateway-console ADDRESS=ASRL_RESOURCE` per observed peer; use three peers for the multi-listener negative control. Capture the eight device/interface sequences and RPC completion (`control.{clear,trigger,remote,local}.{device,interface}`). With `HOLDCMD` fixture firmware, each accepted mapping is also timed against held handshakes of its final command byte, which measures RPC completion without a gateway-side capture. |
+| 24 — interrupts | TCP channel establishment/teardown/errors, one-way callback framing and exact handles/counts, late enable, overlapping requesters, full serial-poll byte, optional UDP. | Allow return connections from the selected gateway to the client's core-facing IPv4 address. Use two peers for overlapping requests. `interrupt.serial_poll_trace` correlates callback and SRQ edges, serial-poll handshakes and absence of an interface poll; with a decoded trace, the SRQ line is read from the VCD at each poll. |
 | 25 — locking and ordering | Lock ownership, release-during-wait and timeout for lock-aware RPCs, nonzero lower bounds, staged I/O, pipelined same-core order, concurrent same-target reads. `--gateway-peer-server HOST` adds reachability/lock checks for a second server serving the same instrument. | `same-target-order`: trace overlapping same-target I/O and serialized handshakes. `partial-timeout-write`: independent byte count. `timeout-disable`: if supported, record the LAN facility, bounded stall/release and recovery; otherwise record the capability determination. No cross-device parallelism requirement. |
-| 26 — error and recovery | Invalid-link/unsupported/parameter cases, no-listener write, partial read timeout and active-link abort, queued operations and lock release, fresh-client I/O after both orderly close and client reset. | `partial-timeout-read`, `partial-abort-read`, `partial-abort-write`: count accepted bytes on the trace. `abort-reply-order`: capture at the gateway; receiving two streams on different threads is not evidence of transmit order. `abort-exclusions`, `disconnect-channels`, `device-io-errors`: verify operation-specific exceptions, released channel resources/no stale callbacks, and independent device-side faults. Use a gated peer where the built-in finite delays cannot stage the required transfer phase. |
+| 26 — error and recovery | Invalid-link/unsupported/parameter cases, no-listener write, partial read timeout and active-link abort, queued operations and lock release, fresh-client I/O after both orderly close and client reset. | `partial-timeout-read`, `partial-abort-read`, `partial-abort-write`: count accepted bytes on the trace. `abort-reply-order`: capture at the gateway; receiving two streams on different threads is not evidence of transmit order. `abort-exclusions`: measured by queuing `device_enable_srq`, `device_unlock` and another link's `destroy_link` behind an aborted transfer. `disconnect-channels`: released channel resources/no stale callbacks. `device-io-errors`: measured with the fixture's `OFFBUS`. Use a gated peer where the built-in finite delays cannot stage the required transfer phase. |
 
 ### Optional TShark capture
 
@@ -139,17 +139,18 @@ need a trace are in the README section
 With [sigrok-cli](../README.md#decoding-traces-with-sigrok-cli) installed,
 the suite decodes the VCD of each case that has bus checks, after its capture
 is saved: the four partial byte counts and `same-target-order` are then
-measured, so their manifest entries are optional; the 23 control sequences
-and the 24 serial-poll sequence are checked, but their `control.*` and
-`interrupt.serial_poll_trace` entries stay required for the LAN and SRQ
-correlation the decoder can't show. A decoded mismatch fails the case. Other
+measured, so their manifest entries are optional. The 23 control sequences
+are checked, and together with the fixture's `HOLDCMD` timing they measure the
+`control.*` entries. The 24 serial-poll sequence and the SRQ level at each
+poll, read from the VCD, measure `interrupt.serial_poll_trace` when two
+requesters are present. A decoded mismatch fails the case. Other
 VCDs are acquisitions to review and cite in the evidence manifest.
 
 Capture results never substitute for physical evidence. Missing or ambiguous
 wire observations cannot pass a check; a matching reviewed manifest can
 supplement an inconclusive observation, but cannot override an observed
-failure. `abort-exclusions` and `device-io-errors` still require separately
-staged conditions. A safety stop is not downgraded by capture analysis.
+failure. `abort-exclusions` and `device-io-errors` are measured from RPC
+results, with the fixture off the bus for the latter. A safety stop is not downgraded by capture analysis.
 
 `--gateway-evidence FILE --gateway-run-id ID` associates **reviewed external
 observations** with a bench run; it does not analyze a capture or turn a mock

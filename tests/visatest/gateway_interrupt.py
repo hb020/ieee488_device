@@ -327,6 +327,28 @@ def _serial_poll(p):
             _poll(core, lid, 0x01)
         _poll(core, lid, 0)
     p.bus_check("interrupt.serial_poll_sequence", lambda trace: _poll_sequence(trace, address))
+    # IEEE 488.1 SR: the requester holds SRQ until polled, and releases it as it sends the RQS status byte.
+    p.bus_check("interrupt.serial_poll_srq", lambda trace: _srq_sequence(
+        trace, "serial poll", [(False, False), (True, False), (False, False), (False, False)], assertions=1))
+
+
+def _srq_sequence(trace: GpibTrace, label: str, expected: list[tuple[bool, bool]], *,
+                  assertions: int | None = None, talkers: list[str] | None = None) -> None:
+    """Compare SRQ before and after each decoded serial poll, and optionally the SRQ assertion count."""
+    polls = trace.srq_polls()
+    actual = [(poll.srq_before, poll.srq_after) for poll in polls]
+
+    def shown(pairs):
+        return ", ".join(f"{'H' if before else 'L'}{'H' if after else 'L'}" for before, after in pairs)
+    if actual != expected:
+        raise AssertionError(f"{label}: SRQ before/after each poll is [{shown(actual)}], expected [{shown(expected)}] "
+                             "(H = asserted)")
+    if talkers is not None:
+        polled = [poll.talker for poll in polls]
+        if polled != [parse_address(address) for address in talkers]:
+            raise AssertionError(f"{label}: polled {polled}, expected {talkers}")
+    if assertions is not None and (count := trace.assertions("SRQ")) != assertions:
+        raise AssertionError(f"{label}: SRQ asserted {count} times, expected {assertions}")
 
 
 def _poll_sequence(trace: GpibTrace, address: str) -> None:
@@ -378,12 +400,15 @@ def _gates(p):
             _level(core, interface, 0)
             _raise(core, interface, lid)
             rx.expect(_A)
+    # Five requests, four acknowledged by a poll; the last is cleared by *CLS on exit.
+    p.bus_check("interrupt.gates_srq", lambda trace: _srq_sequence(
+        trace, "SRQ gates", [(True, False)] * 4, assertions=5))
 
 
 def _overlap(p, hp_peer=None):
     core = p.core
     with _fixtures(p, 2, hp_peer) as (interface, peers), _endpoint(core) as endpoint, _channel(core, endpoint) as rx:
-        (_, a), (address_b, b) = peers
+        (address_a, a), (address_b, b) = peers
         hp_model = hp_peer[1] if hp_peer and address_b == hp_peer[0] else None
         mask = _RQS if hp_model else 0xff
         stimulus = b"SRQ\n"
@@ -430,6 +455,11 @@ def _overlap(p, hp_peer=None):
         _poll(core, b, _RQS, mask=mask)
         _level(core, interface, 0)
         rx.expect()
+    # A's acknowledged poll must leave SRQ asserted by B until B itself is polled.
+    p.bus_check("interrupt.overlap_srq", lambda trace: _srq_sequence(
+        trace, "two requesters",
+        [(True, True), (True, True), (True, True), (True, False), (False, False), (True, True), (True, False)],
+        talkers=[address_b, address_a, address_a, address_b, address_b, address_a, address_b]))
 
 
 def _udp(p):
@@ -454,18 +484,25 @@ def run_interrupt(p: P1Bench, hp_peer: tuple[str, bytes] | None = None) -> None:
 
     p.case("VXI-11 B.2.9–10/B.6.82–92 TCP callback channel lifecycle and setup errors", lambda: _setup(p))
     p.case("VXI-11.2 B.4.17 interface-link poll rejection", interface_poll)
-    p.case("VXI-11 B.6.31/VXI-11.2 B.4.16–17 full serial-poll byte and acknowledgement", lambda: _serial_poll(p))
-    p.case("VXI-11.2 B.4.13–15 TCP SRQ enable/channel gates and exact handles", lambda: _gates(p))
-    p.case("VXI-11 B.6.110–111/VXI-11.2 B.4.13–16 two requesters and per-link counts", lambda: _overlap(p, hp_peer))
+    p.case("VXI-11 B.6.31/VXI-11.2 B.4.16–17 full serial-poll byte and acknowledgement", lambda: _serial_poll(p),
+           checks=("interrupt.serial_poll_sequence", "interrupt.serial_poll_srq"))
+    p.case("VXI-11.2 B.4.13–15 TCP SRQ enable/channel gates and exact handles", lambda: _gates(p),
+           checks=("interrupt.gates_srq",))
+    p.case("VXI-11 B.6.110–111/VXI-11.2 B.4.13–16 two requesters and per-link counts", lambda: _overlap(p, hp_peer),
+           checks=("interrupt.overlap_srq",))
     p.case("VXI-11 B.3.1/B.6.86 optional UDP interrupt transport", lambda: _udp(p))
     def correlation():
-        try:
-            p.bus_result("interrupt.serial_poll_sequence", "")()
-        except (AssertionError, IncompleteTest):
-            polls = ("addressed READ STATUS BYTE sequence, RQS acknowledgement, and no poll on interface error 8")
-        else:
-            polls = "(the poll sequence itself was confirmed from the decoded GPIB trace)"
-        p.evidence("interrupt.serial_poll_trace",
-                   f"Correlate callback capture with SRQ edges (including overlap), {polls}.")
+        description = ("correlate the callbacks with SRQ edges, including two overlapping requesters, the addressed "
+                       "READ STATUS BYTE sequence, RQS acknowledgement, and no poll on interface error 8")
+
+        def measured():
+            # Each callback is already checked to follow a Bus Status SRQ high; the trace ties those to the bus.
+            for key in ("interrupt.serial_poll_sequence", "interrupt.serial_poll_srq", "interrupt.gates_srq",
+                        "interrupt.overlap_srq"):
+                try:
+                    p.bus_result(key, description)()
+                except (IncompleteTest, AssertionError) as exc:
+                    raise type(exc)(f"{key}: {exc}") from exc
+        p.evidence("interrupt.serial_poll_trace", description, measured=measured)
 
     p.case("IEEE 488.2 §16.2.18 serial-poll and SRQ physical correlation", correlation, bus=False)

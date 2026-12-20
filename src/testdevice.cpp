@@ -9,6 +9,7 @@
 // stuff from main.cpp that we need to access here
 extern int debug_level;
 extern void load_config(bool full_reset);
+static void faults_reset(void);
 
 /********************************************************************
  * This code must all be non-blocking; any blocking operations should
@@ -49,6 +50,7 @@ typedef enum {
 static scpi_in_state_t scpi_in_state = SCPI_IDLE;
 
 static bool scpi_out_from_buffer = true;
+static bool rawrd_active = false;
 
 struct scpi_command {
     const char* command;
@@ -148,6 +150,7 @@ void restart_out(void) {
     memset(out_buffer, 0, sizeof(out_buffer));
     out_counter = 0;
     scpi_out_from_buffer = true;
+    rawrd_active = false;
     tx_arm_delay(true);  // arm the tx delay timer for the reply delay, if configured
 }
 
@@ -370,6 +373,7 @@ static scpi_in_state_t rst_handler(uint8_t byte, bool end) {
     (void)byte;              // Unused parameter
     (void)end;               // Unused parameter
     cls_handler(byte, end);  // Clear the error state and buffers
+    faults_reset();
     load_config(false);
 
     return SCPI_FLUSH;
@@ -535,7 +539,6 @@ static uint32_t rawwr_count = 0;
 static uint32_t rawwr_hash = 2166136261UL;
 static uint32_t rawrd_len = 0;
 static uint32_t rawrd_index = 0;
-static bool rawrd_active = false;
 
 /* `RAW? {binary bytes}`; enter binary mode at the command's separating space. */
 static scpi_in_state_t rawwr_handler(uint8_t byte, bool end) {
@@ -568,15 +571,14 @@ static scpi_in_state_t rawrd_handler(uint8_t byte, bool end) {
     }
     rawrd_len = value;
     rawrd_index = 0;
-    rawrd_active = true;
     restart_out();
+    rawrd_active = true;
     scpi_out_from_buffer = false;
     return SCPI_FLUSH;
 }
 
 static uint8_t rawrd_tx(void) {
     if (rawrd_len == 0) {
-        rawrd_active = false;
         restart_out();
         strcpy(out_buffer, endchars());
         return 0;
@@ -675,6 +677,111 @@ static scpi_in_state_t delayrdq_handler(uint8_t byte, bool end) {
     restart_out();
     sprintf(out_buffer, "%lu%s", (unsigned long)cfg.reply_delay_ms, endchars());
     return SCPI_FLUSH;
+}
+
+/* Fault injection for gateway tests. None of it is reset by *CLS or a device
+   clear: a held SDC or DCL runs the clear before its handshake is completed. */
+#define OFFBUS_START_MS 50  // Let the gateway finish the OFFBUS write (and its UNL) first.
+
+static uint8_t hold_code = 0;       // The command byte whose handshake is to be held.
+static uint32_t hold_ms = 0;        // The hold time of the armed hold. 0 means no hold is armed.
+static uint32_t hold_deadline = 0;  // The end of the active hold, in milliseconds. 0 means no hold is active.
+static uint32_t hold_count = 0;     // Holds performed since the last HOLDCMD.
+
+static uint32_t offbus_start = 0;   // When to go off the bus, in milliseconds. 0 means not scheduled.
+static uint32_t offbus_end = 0;     // When to return to the bus, in milliseconds. 0 means online.
+static uint32_t offbus_ms = 0;      // The time off the bus, once scheduled.
+
+/** @brief Disarm and stop all fault injection. */
+static void faults_reset(void) {
+    hold_ms = 0;
+    hold_deadline = 0;
+    hold_count = 0;
+    offbus_start = 0;
+}
+
+/** @brief Postpone NDAC release after an armed command byte (one-shot).
+ *
+ * @param byte The accepted byte.
+ * @param atn True for a command byte.
+ * @param first True on the first call for this byte.
+ * @return true while the hold lasts.
+ */
+bool device_accept_hold(uint8_t byte, bool atn, bool first) {
+    if (first) {
+        hold_deadline = 0;  // A hold abandoned by an ATN change must not carry over.
+        if (!atn || !hold_ms || byte != hold_code) return false;
+        hold_deadline = millis() + hold_ms;
+        if (hold_deadline == 0) hold_deadline = 1;  // avoid 0, which means no hold is active
+        hold_ms = 0;
+        hold_count++;
+        return true;
+    }
+    if (!hold_deadline) return false;
+    if ((int32_t)(millis() - hold_deadline) < 0) return true;
+    hold_deadline = 0;
+    return false;
+}
+
+/* `HOLDCMD {CODE} {MSECS}` */
+static scpi_in_state_t holdcmd_handler(uint8_t byte, bool end) {
+    // Hold the acceptor handshake of the next command byte CODE for MSECS.
+    (void)byte;  // Unused parameter
+    if (!end) return SCPI_FINISHING_COMMAND;  // Wait for the end of the command to get the parameters
+    uint32_t values[2];
+    if (get_uint32_varvalues(values, 2, ",") != 2) {
+        scpi_error_state = SCPI_SYNTAX;
+        return SCPI_FLUSH;
+    }
+    if (values[0] > 0x7f) {
+        scpi_error_state = SCPI_PARAMETER;
+        return SCPI_FLUSH;
+    }
+    hold_code = (uint8_t)values[0];
+    hold_ms = values[1] > SHORT_MAX_MS ? SHORT_MAX_MS : values[1];
+    hold_count = 0;
+    return SCPI_FLUSH;
+}
+
+/* `HOLDCMD?` */
+static scpi_in_state_t holdcmdq_handler(uint8_t byte, bool end) {
+    // Return the number of holds performed since the last HOLDCMD.
+    (void)byte;  // Unused parameter
+    if (!end) return SCPI_FINISHING_COMMAND;
+    restart_out();
+    sprintf(out_buffer, "%lu%s", (unsigned long)hold_count, endchars());
+    return SCPI_FLUSH;
+}
+
+/* `OFFBUS {MSECS}` */
+static scpi_in_state_t offbus_handler(uint8_t byte, bool end) {
+    // Disappear from the bus for MSECS, shortly after this message.
+    (void)byte;  // Unused parameter
+    if (!end) return SCPI_FINISHING_COMMAND;
+    uint32_t value;
+    if (get_uint32_varvalues(&value, 1) != 1 || value == 0) {
+        scpi_error_state = SCPI_SYNTAX;
+        return SCPI_FLUSH;
+    }
+    offbus_ms = value > SHORT_MAX_MS ? SHORT_MAX_MS : value;
+    offbus_start = millis() + OFFBUS_START_MS;
+    if (offbus_start == 0) offbus_start = 1;  // avoid 0, which means not scheduled
+    return SCPI_FLUSH;
+}
+
+/** @brief Take the device off the bus, or back on it, when scheduled by OFFBUS. */
+static void offbus_poll(void) {
+    if (offbus_start && (int32_t)(millis() - offbus_start) >= 0) {
+        offbus_start = 0;
+        offbus_end = millis() + offbus_ms;
+        if (offbus_end == 0) offbus_end = 1;  // avoid 0, which means online
+        ieee488_set_offline(true);
+        if (debug_level > 0) Serial.println("Off bus");
+    } else if (offbus_end && (int32_t)(millis() - offbus_end) >= 0) {
+        offbus_end = 0;
+        ieee488_set_offline(false);
+        if (debug_level > 0) Serial.println("On bus");
+    }
 }
 
 /* `SRQ [{MSECS}]` */
@@ -853,6 +960,9 @@ static scpi_command scpi_commands[] = {
     {"T1?", t1q_handler},
     {"T3", t3_handler},
     {"T3?", t3q_handler},
+    {"HOLDCMD", holdcmd_handler},
+    {"HOLDCMD?", holdcmdq_handler},
+    {"OFFBUS", offbus_handler},
 };
 
 bool add_to_in_buffer(uint8_t byte, bool end) {
@@ -984,8 +1094,7 @@ bool device_tx(uint8_t* byte, bool* end) {
     }
     *byte = 0;
     if (!scpi_out_from_buffer) {
-        // If we are not sending from the buffer, we stream There is only 1 streamer, so that is simple
-        // This function may tell us to use the buffer instead.
+        // A streamer may switch back to the buffer to send its terminator.
         *byte = rawrd_active ? rawrd_tx() : longrd_tx();
         *end = false;  // We are not at the end of the message yet, as long as we are streaming
     }
@@ -1120,6 +1229,7 @@ void addressed_changed(bool addressed) {
 
 void handle_idle(void) {
     // This function can be used to handle idle state, such as processing commands or other tasks.
+    offbus_poll();
     if (srq_delay_expired()) {
         // If the SRQ delay has expired we can set the SRQ state
         srq_disarm_delay();  // Clear the SRQ delay

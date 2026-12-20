@@ -7,6 +7,7 @@ ieee488_device_t ieee488_device;  // The global IEEE 488.1-1987 device instance.
 
 /* Role changes run with bus-edge interrupts excluded. DC/SC stay fixed in device mode. */
 static inline void acceptor_idle(void) {
+    ieee488_device.accept_held = false;
     NRFD_RELEASE();
     NDAC_RELEASE();
     ieee488_device.ah = IEEE488_AH_AIDS;
@@ -18,6 +19,7 @@ static inline void enter_receive_role(bool accepting) {
     hal_receive_dio();  // TE low: DAV and DIO inputs.
     ieee488_device.sh = IEEE488_SH_SIDS;
     if (accepting) {
+        ieee488_device.accept_held = false;
         NRFD_ASSERT();
         NDAC_ASSERT();
         ieee488_device.ah = IEEE488_AH_ANRS;
@@ -59,6 +61,11 @@ static inline void update_service_request(void) {
 
 static inline void apply_bus_role(bool atn, bool atn_changed, bool idy,
                                   bool refresh_poll, bool acceptor_prepared) {
+    if (ieee488_device.offline) {
+        ieee488_device.last_atn = atn;
+        ieee488_device.last_idy = idy;
+        return;
+    }
     const bool poll_active = idy && ieee488_device.pp_configured;
     const bool role_changed = atn_changed || idy != ieee488_device.last_idy ||
                               poll_active != (ieee488_device.pp == IEEE488_PP_PPAS);
@@ -459,8 +466,13 @@ static void acceptor(bool atn) {
             break;
 
         case IEEE488_AH_ACRS:
-            /* No timeout here: waiting for DAV start is an idle condition, not an in-progress byte. */
-            if (dav) {
+            /* No timeout here: waiting for DAV start is an idle condition, not an in-progress byte.
+               Neither while accept_hold() stretches the handshake: that is the point of a hold. */
+            if (ieee488_device.accept_held) {
+                if (ieee488_device.cb->accept_hold &&
+                    ieee488_device.cb->accept_hold(ieee488_device.held_byte, ieee488_device.held_atn, false))
+                    break;
+            } else if (dav) {
                 uint8_t b;
                 bool eoi;
                 ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
@@ -476,12 +488,24 @@ static void acceptor(bool atn) {
                     bool is_end = eoi || (ieee488_device.cfg->eos_enabled && b == ieee488_device.cfg->eos_byte);
                     ieee488_device.cb->rx_byte(b, is_end);
                 }
-                ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
-                    if (ieee488_device.restart_loop) return;
-                    NDAC_RELEASE();
-                    ieee488_device.ah = IEEE488_AH_ACDS;
-                    arm_handshake();
+                if (ieee488_device.cb->accept_hold && ieee488_device.cb->accept_hold(b, atn, true)) {
+                    ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
+                        if (ieee488_device.restart_loop) return;
+                        ieee488_device.held_byte = b;
+                        ieee488_device.held_atn = atn;
+                        ieee488_device.accept_held = true;
+                    }
+                    break;
                 }
+            } else {
+                break;
+            }
+            ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
+                if (ieee488_device.restart_loop) return;
+                ieee488_device.accept_held = false;
+                NDAC_RELEASE();
+                ieee488_device.ah = IEEE488_AH_ACDS;
+                arm_handshake();
             }
             break;
 
@@ -500,6 +524,31 @@ static void acceptor(bool atn) {
         default:
             acceptor_force_idle();
             break;
+    }
+}
+
+void ieee488_set_offline(bool offline) {
+    ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
+        if (ieee488_device.offline == offline) return;
+        if (offline) {
+            ieee488_device.talker = IEEE488_T_TIDS;
+            ieee488_device.listener = IEEE488_L_LIDS;
+            ieee488_device.serial_poll_mode = false;
+            ieee488_device.talk_primary_addressed = false;
+            ieee488_device.listen_primary_addressed = false;
+            ieee488_device.pp_config_addressed = false;
+            ieee488_device.tx_loaded = false;
+            enter_receive_role(false);  // Releases DAV, EOI, NRFD, NDAC and any parallel poll response.
+            SRQ_RELEASE();
+            ieee488_device.offline = true;
+        } else {
+            ieee488_device.offline = false;
+            // Resample ATN/IDY as a fresh transition, so an ongoing ATN gets the acceptor at once.
+            ieee488_device.last_atn = false;
+            ieee488_device.last_idy = false;
+            update_bus_role(true);
+        }
+        ieee488_device.restart_loop = true;
     }
 }
 
@@ -625,6 +674,7 @@ void ieee488_poll(void) {
     bool idy;
     ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
         ieee488_device.restart_loop = false;
+        if (ieee488_device.offline) return;
         atn = ieee488_device.last_atn;
         idy = ieee488_device.last_idy;
         const bool was_talker = ieee488_is_talker();

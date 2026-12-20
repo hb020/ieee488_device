@@ -10,7 +10,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "visatest"))
 
 from gateway_gpib_decode import (
-    GpibTrace, accepted_read, accepted_write, decode, parse, serialized_reads, sigrok_cli,
+    GpibTrace, Poll, accepted_read, accepted_write, decode, parse, read_levels, serialized_reads, sigrok_cli,
 )
 from gateway_logic_analyzer import DEFAULT_CHANNELS, SIGNALS, LogicAnalyzer, LogicAnalyzerError, load_channel_map
 from gateway_p1_common import P1Bench
@@ -278,12 +278,16 @@ def sigrok_output(*items):
     return "\n".join(lines) + "\n"
 
 
-def trace(*items):
-    return GpibTrace(Path("t.vcd"), parse(sigrok_output(*items)))
+def trace(*items, srq=None):
+    """A decoded trace; `srq` lists (sample, level) SRQ changes, item n spanning samples 100n to 100n + 50."""
+    return GpibTrace(Path("t.vcd"), parse(sigrok_output(*items)), levels=None if srq is None else {"SRQ": srq})
 
 
 def handshake_vcd(path, frames):
-    """A 1 ns VCD of (atn, eoi, byte) frames on the reference wiring, sampled at 20 MHz like DSView exports."""
+    """A 1 ns VCD of (atn, eoi, byte[, srq]) frames on the reference wiring, sampled at 20 MHz like DSView exports.
+
+    An optional SRQ level is set as each frame's data is put on the bus, before DAV.
+    """
     ids = {name: chr(33 + i) for i, name in enumerate(SIGNALS)}
     lines = ["$timescale 1 ns $end", "$scope module top $end"]
     lines += [f"$var wire 1 {ids[name]} {name} $end" for name in SIGNALS]
@@ -297,8 +301,9 @@ def handshake_vcd(path, frames):
         t += 1000
 
     change(**{name: 1 for name in SIGNALS})
-    for atn, eoi, value in frames:
+    for atn, eoi, value, *srq in frames:
         dio = {f"DIO{bit + 1}": 0 if value >> bit & 1 else 1 for bit in range(8)}
+        dio.update({"SRQ": 0 if srq[0] else 1} if srq else {})
         change(ATN=0 if atn else 1, EOI=0 if eoi else 1, NDAC=0, **dio)
         change(DAV=0)
         change(NDAC=1, NRFD=0)
@@ -341,6 +346,26 @@ class GpibDecodeTests(unittest.TestCase):
                     self.assertRaisesRegex(IncompleteTest, "sigrok-cli not found"):
                 decode(path, 20e6)
 
+    def test_line_levels_are_read_from_dsview_vcd_value_changes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "t.vcd"
+            path.write_text("$timescale 1 ns $end\n$var wire 1 ! ATN $end\n$var wire 1 \" SRQ $end\n"
+                            "$enddefinitions $end\n#0 1! 1\"\n#150 0\" 0!\n#200 0\"\n#400 x\"\n")
+            self.assertEqual(read_levels(path, {"SRQ", "REN"}), {"SRQ": [(0, 1), (150, 0), (400, 1)]})
+            self.assertEqual(GpibTrace(path, [], ticks_per_sample=50).assertions("SRQ"), 1)
+            self.assertTrue(GpibTrace(path, [], ticks_per_sample=50).asserted("SRQ", 3))
+            self.assertFalse(GpibTrace(path, [], ticks_per_sample=50).asserted("SRQ", 8))
+            with self.assertRaisesRegex(IncompleteTest, "no REN signal"):
+                GpibTrace(path, []).levels("REN")
+
+    def test_srq_is_sampled_at_each_poll_address_and_status_byte(self):
+        poll = ("/3f", "/18", "/45", "41", "/19", "/5f")
+        # SRQ asserted at sample 50 and released during the status byte's handshake (300-350).
+        polled = trace(*poll, srq=[(0, 1), (50, 0), (320, 1)])
+        self.assertEqual(polled.srq_polls(), [Poll((5, None), 0x41, True, False)])
+        held = trace(*poll, srq=[(0, 1), (50, 0)])
+        self.assertEqual(held.srq_polls(), [Poll((5, None), 0x41, True, True)])
+
     def test_partial_counts_come_from_accepted_bus_bytes(self):
         write = trace("/3f", "/40", "/25", "52", "41", "57", "3f", "20", "00", "01", "02")
         self.assertEqual(accepted_write(write, "5", b"RAW? " + bytes(range(96))), 8)
@@ -367,13 +392,17 @@ class GpibDecodeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "t.vcd"
             handshake_vcd(path, [(True, False, 0x3F), (True, False, 0x25), (False, False, 0x41),
-                                 (False, True, 0x0A), (True, False, 0x18), (True, False, 0x45),
-                                 (False, True, 0x50), (True, False, 0x19)])
+                                 (False, True, 0x0A), (True, False, 0x18, True), (True, False, 0x45),
+                                 (False, True, 0x50, False), (True, False, 0x19)])
             result = decode(path, 20e6)
+            self.assertEqual(result.srq_polls(), [Poll((5, None), 0x50, True, False)])
+            self.assertEqual(result.assertions("SRQ"), 1)
         self.assertEqual([(b.value, b.atn, b.eoi) for b in result.raw][:4],
                          [(0x3F, True, False), (0x25, True, False), (0x41, False, False), (0x0A, False, True)])
         self.assertEqual(bytes(b.value for b in result.sent_to("5")), b"A\n")
         self.assertEqual(result.polls(), [((5, None), 0x50)])
+        # Frames take 5 µs after 1 µs idle: DAV of byte 6 (the status byte) runs from 32 to 34 µs, samples 640-680.
+        self.assertEqual((result.raw[6].start, result.raw[6].end), (640, 680))
 
 
 class DecodedBenchTests(unittest.TestCase):
@@ -427,6 +456,24 @@ class DecodedBenchTests(unittest.TestCase):
             self.bench.case("order", order, bus=False)
         self.assertEqual(self.outcomes(), (2, 2, 0))
         self.assertEqual(len(self.bench.logic.windows), 2)
+
+    def test_a_missing_decoded_result_names_its_cause(self):
+        def reason(key):
+            try:
+                self.bench.bus_result(key, "review")()
+            except IncompleteTest as exc:
+                return str(exc)
+            self.fail(f"{key} unexpectedly has a result")
+
+        def stopped():
+            raise IncompleteTest("requires 2 distinct addressed IEEE-488.1 requesters")
+        with self.assertLogs("gateway_rawrpc", level="INFO"):
+            self.bench.case("overlap", stopped, checks=("overlap",))
+        self.assertIn("case 'overlap' was INCOMPLETE before its trace could be checked: requires 2 distinct",
+                      reason("overlap"))
+        self.assertIn("no case produced a decoded result", reason("never-run"))
+        self.bench.logic = None
+        self.assertIn("run with --logic-analyzer", reason("never-run"))
 
 
 if __name__ == "__main__":

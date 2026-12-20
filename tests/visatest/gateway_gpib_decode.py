@@ -41,11 +41,24 @@ def parse_address(address: str) -> Address:
 
 @dataclass(frozen=True)
 class BusByte:
-    """One completed DAV handshake; ATN marks an interface message, EOI the end of a message."""
+    """One completed DAV handshake; ATN marks an interface message, EOI the end of a message.
+
+    `start` and `end` are the decoder samples at which DAV was asserted and released.
+    """
     start: int
     value: int
     atn: bool
     eoi: bool
+    end: int = -1
+
+
+@dataclass(frozen=True)
+class Poll:
+    """A serial poll status byte, with the SRQ line at the poll's last ATN byte and after the status byte."""
+    talker: Address | None
+    status: int
+    srq_before: bool
+    srq_after: bool
 
 
 @dataclass(frozen=True)
@@ -61,9 +74,12 @@ class DataByte:
 class GpibTrace:
     """Bus bytes of one capture, with the talker and listeners each data byte was sent under."""
 
-    def __init__(self, path: Path, raw: list[BusByte]):
+    def __init__(self, path: Path, raw: list[BusByte], *, ticks_per_sample: float = 1,
+                 levels: dict[str, list[tuple[int, int]]] | None = None):
         self.path = path
         self.raw = raw
+        self.ticks_per_sample = ticks_per_sample  # VCD timescale ticks per decoder sample
+        self._levels = levels
 
     @cached_property
     def _states(self) -> list[tuple[Address | None, frozenset[Address], bool]]:
@@ -122,6 +138,40 @@ class GpibTrace:
     def polls(self) -> list[tuple[Address | None, int]]:
         return [(b.talker, b.value) for b in self.data if b.poll]
 
+    def levels(self, signal: str) -> list[tuple[int, int]]:
+        """(tick, level) changes of one VCD signal, which sigrok's decoder doesn't annotate."""
+        if self._levels is None:
+            self._levels = read_levels(self.path, set(_CHANNELS.values()) - {f"DIO{n}" for n in range(1, 9)})
+        if signal not in self._levels or not self._levels[signal]:
+            raise IncompleteTest(f"{self.path} has no {signal} signal; check the analyzer channel map")
+        return self._levels[signal]
+
+    def asserted(self, signal: str, sample: int) -> bool:
+        """Whether an active-low bus line was asserted at a decoder sample."""
+        changes = self.levels(signal)
+        i = bisect_right([tick for tick, _ in changes], sample * self.ticks_per_sample) - 1
+        return i >= 0 and changes[i][1] == 0
+
+    def assertions(self, signal: str) -> int:
+        """Number of times an active-low line went from released to asserted."""
+        changes = self.levels(signal)
+        return sum(1 for (_, before), (_, after) in zip(changes, changes[1:]) if before and not after)
+
+    def srq_polls(self) -> list[Poll]:
+        """Serial polls with the SRQ line before (at the last ATN byte) and after (at DAV release) each status byte.
+
+        A requester holds SRQ until it is polled, and releases it when it becomes the serial-poll talker.
+        """
+        polls = []
+        for byte in self.data:
+            if not byte.poll:
+                continue
+            command = next(b for b in reversed(self.raw[:byte.index]) if b.atn)  # SPE or the talk address
+            status = self.raw[byte.index]
+            polls.append(Poll(byte.talker, byte.value, self.asserted("SRQ", command.start),
+                              self.asserted("SRQ", status.end if status.end >= 0 else status.start)))
+        return polls
+
 
 def _ticks_per_second(path: Path) -> float | None:
     header = b""
@@ -137,6 +187,33 @@ def _ticks_per_second(path: Path) -> float | None:
     return _UNITS[match[2].decode()] / int(match[1])
 
 
+def read_levels(path: Path, signals: set[str]) -> dict[str, list[tuple[int, int]]]:
+    """(tick, level) changes of the named scalar signals of a VCD, 'x' and 'z' read as released (1)."""
+    ids: dict[str, str] = {}
+    levels: dict[str, list[tuple[int, int]]] = {}
+    time = 0
+    try:
+        with path.open("r", encoding="ascii", errors="replace") as f:
+            for line in f:
+                if line.startswith("$var"):
+                    parts = line.split()
+                    if len(parts) >= 5 and parts[4] in signals:
+                        ids[parts[3]] = parts[4]
+                        levels[parts[4]] = []
+                    continue
+                for token in line.split():
+                    if token[0] == "#":
+                        time = int(token[1:])
+                    elif token[0] in "01xXzZ" and token[1:] in ids:
+                        changes = levels[ids[token[1:]]]
+                        level = 0 if token[0] == "0" else 1
+                        if not changes or changes[-1][1] != level:
+                            changes.append((time, level))
+    except (OSError, ValueError) as exc:
+        raise IncompleteTest(f"cannot read line levels from {path}: {exc}") from exc
+    return levels
+
+
 def parse(text: str) -> list[BusByte]:
     raws, eois = [], []
     for line in text.splitlines():
@@ -147,7 +224,7 @@ def parse(text: str) -> list[BusByte]:
         if label == "EOI":
             eois.append((start, end))
         elif raw := _RAW.fullmatch(label):
-            raws.append((start, int(raw[2], 16), bool(raw[1])))
+            raws.append((start, int(raw[2], 16), bool(raw[1]), end))
     eois.sort()
     starts = [s for s, _ in eois]
 
@@ -155,7 +232,8 @@ def parse(text: str) -> list[BusByte]:
         i = bisect_right(starts, sample)
         return i > 0 and eois[i - 1][1] >= sample
 
-    return [BusByte(start, value, atn, with_eoi(start)) for start, value, atn in sorted(raws, key=lambda r: r[0])]
+    return [BusByte(start, value, atn, with_eoi(start), end)
+            for start, value, atn, end in sorted(raws, key=lambda r: r[0])]
 
 
 def decode(path: Path, samplerate: float | None = None, *, executable: str | None = None,
@@ -176,7 +254,7 @@ def decode(path: Path, samplerate: float | None = None, *, executable: str | Non
         raise IncompleteTest(f"sigrok-cli could not decode {path}: {exc}") from exc
     if result.returncode:
         raise IncompleteTest(f"sigrok-cli could not decode {path}: {result.stderr.strip() or result.returncode}")
-    return GpibTrace(path, parse(result.stdout))
+    return GpibTrace(path, parse(result.stdout), ticks_per_sample=downsample)
 
 
 def accepted_write(trace: GpibTrace, address: str, payload: bytes, *, lead: bytes = b"") -> int:

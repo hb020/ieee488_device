@@ -2,7 +2,7 @@
 
 import json
 import logging
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -115,8 +115,11 @@ class P1Bench:
         """A `measured` callback for evidence(): the outcome of an earlier bus_check."""
         def measured() -> None:
             if key not in self._bus:
-                raise IncompleteTest("needs a decoded GPIB trace (--logic-analyzer with sigrok-cli installed); or add "
-                                     f"a reviewed --gateway-evidence entry: {description}")
+                if self.logic is None:
+                    reason = "needs a decoded GPIB trace; run with --logic-analyzer and install sigrok-cli"
+                else:
+                    reason = "no case produced a decoded result for it"
+                raise IncompleteTest(f"{reason}; or add a reviewed --gateway-evidence entry: {description}")
             outcome = self._bus[key]
             if isinstance(outcome, IncompleteTest):
                 raise IncompleteTest(f"{outcome}; or add a reviewed --gateway-evidence entry: {description}")
@@ -180,19 +183,39 @@ class P1Bench:
         if failure is not None:
             raise failure
 
-    def case(self, name: str, check: Callable[[], None], *, bus: bool = True) -> None:
-        """Run one check; with --logic-analyzer, a case that drives the bus gets its own trace window."""
+    def _unchecked(self, keys: Iterable[str], reason: str) -> None:
+        """Record why trace checks got no decoded result, for the evidence cases that read them."""
+        for key in keys:
+            self._bus.setdefault(key, IncompleteTest(reason))
+
+    def case(self, name: str, check: Callable[[], None], *, bus: bool = True, checks: tuple[str, ...] = ()) -> None:
+        """Run one check; with --logic-analyzer, a case that drives the bus gets its own trace window.
+
+        `checks` names the bus checks the case registers once its bus activity is done, so that a case
+        stopping earlier leaves its reason, rather than a missing result, for the evidence that reads them.
+        """
         self._after = []
+        for key in checks:
+            self._bus.pop(key, None)
         try:
             if bus and self.logic is not None:
                 self._window_checks = []
                 try:
                     with self.logic.window(name) as window:
                         check()
+                except (IncompleteTest, AssertionError, Vxi11Error) as exc:
+                    verdict = "INCOMPLETE" if isinstance(exc, IncompleteTest) else "FAILED"
+                    self._unchecked([*checks, *(key for key, _ in self._window_checks)],
+                                    f"case '{name}' was {verdict} before its trace could be checked: {exc}")
+                    raise
                 finally:
-                    checks, self._window_checks = self._window_checks, None
-                self.logic.require(window)
-                self._decoded_checks(window, checks)
+                    registered, self._window_checks = self._window_checks, None
+                try:
+                    self.logic.require(window)
+                except IncompleteTest as exc:
+                    self._unchecked([*checks, *(key for key, _ in registered)], str(exc))
+                    raise
+                self._decoded_checks(window, registered)
             else:
                 check()
             for resolve in self._after:

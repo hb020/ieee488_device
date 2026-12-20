@@ -432,6 +432,9 @@ class visadevice_base(object):
         :return: a dict with all test specific information for the instrument. Will be empty if the instrument doe snot support the test, test will be skipped.
         :rtype: dict
         """
+        if type(self) is visadevice_base and self.resource_type == "gateway" and idn.startswith("Bateau,ieee488_device,"):
+            # Only Basic resets a confirmed fixture; subclasses use their own test setup.
+            return {"cmds_init": ["*RST"], "cmd_errq": ":SYST:ERR?"}
         if "HP859" in idn:
             # older generation HP8590 series spectrum analyzer
             return {
@@ -499,6 +502,9 @@ class visadevice_base(object):
                 return False
         return True
 
+    def _log_incomplete_result(self) -> None:
+        self.logger.warning("overall test result: INCOMPLETE, see above for more information")
+
     def run(self, test: int) -> bool:
         """Run the tests for all instruments in the specified range.
 
@@ -564,7 +570,7 @@ class visadevice_base(object):
 
         if self.failed == 0:
             if self.incomplete:
-                self.logger.warning("INCOMPLETE")
+                self._log_incomplete_result()
             elif self.skipped == 0:
                 self.logger.info(f"OK")
             else:

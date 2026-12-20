@@ -1,7 +1,7 @@
 import sys
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import pyvisa
 
@@ -18,6 +18,22 @@ from visadevice_testsrq import visadevice_testsrq
 
 
 class IncompleteOutcomeTests(unittest.TestCase):
+    def test_gateway_basic_resets_only_the_identified_fixture(self):
+        for identity, setup in (("Bateau,ieee488_device,5,1.0", "*RST"), ("Other,Instrument", "*CLS")):
+            with self.subTest(identity=identity):
+                tester = visadevice_base.__new__(visadevice_base)
+                tester.resource_type = "gateway"
+                tester._inst_contexts = {1: {"resource_name": "TCPIP::host::gpib0,5::INSTR"}}
+                instrument = Mock(spec=pyvisa.resources.TCPIPInstrument)
+                instrument.query.side_effect = [identity, '+0,"No error"']
+                tester.rm = Mock()
+                tester.rm.open_resource.return_value = instrument
+
+                self.assertTrue(tester.run(0))
+                self.assertEqual(instrument.method_calls[:3], [
+                    call.query("*IDN?"), call.write(setup), call.query(":SYST:ERR?"),
+                ])
+
     def test_end_condition_and_long_read_profiles_require_a_supported_instrument(self):
         cases = (
             (visadevice_end, 0, "HEWLETT-PACKARD,66332A", "EOS profile"),
@@ -67,10 +83,14 @@ class IncompleteOutcomeTests(unittest.TestCase):
         tester.test_instrument = Mock(side_effect=IncompleteTest("state was not observed"))
         tester.close_instrument = Mock()
 
-        with self.assertLogs(level="WARNING"):
+        with self.assertLogs("visadevice_base", level="WARNING") as logs:
             result = tester.run(0)
 
         self.assertFalse(result)
+        self.assertEqual([record.getMessage() for record in logs.records], [
+            "INCOMPLETE instrument 1 at GPIB::5::INSTR: state was not observed",
+            "overall test result: INCOMPLETE, see above for more information",
+        ])
         self.assertEqual((tester.succeeded, tester.failed, tester.skipped, tester.incomplete), (0, 0, 0, 1))
         tester.close_instrument.assert_called_once_with(1)
 
@@ -174,7 +194,10 @@ class IncompleteOutcomeTests(unittest.TestCase):
                 result = tester.run(test_index)
             self.assertFalse(result)
             self.assertEqual((tester.incomplete, tester.skipped, tester.failed), (1, 0, 0))
-            self.assertIn("add a second distinct SRQ-capable instrument with -a", logs.output[0])
+            self.assertEqual([record.getMessage() for record in logs.records], [
+                f"INCOMPLETE: add a second distinct SRQ-capable instrument with -a to test {label}",
+                "overall test result: INCOMPLETE, see above for more information",
+            ])
 
     def test_srq_multiple_checks_require_distinct_configured_addresses(self):
         tester = visadevice_testsrq.__new__(visadevice_testsrq)

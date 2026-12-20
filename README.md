@@ -19,6 +19,7 @@
     - [Electrical/HAL assumptions](#electricalhal-assumptions)
   - [IEEE-488.1 SCPI test commands](#ieee-4881-scpi-test-commands)
   - [Building and flashing](#building-and-flashing)
+- [IEEE488 Logic Analyser connector](#ieee488-logic-analyser-connector)
 - [Test tools](#test-tools)
     - [Test outcomes](#test-outcomes)
     - [Tests 20–22: local GPIB protocol](#tests-2022-local-gpib-protocol)
@@ -27,10 +28,12 @@
       - [GPIB bus traces with a logic analyzer](#gpib-bus-traces-with-a-logic-analyzer)
         - [When the logic analyzer is needed](#when-the-logic-analyzer-is-needed)
         - [Installation](#installation)
+        - [Decoding traces with sigrok-cli](#decoding-traces-with-sigrok-cli)
         - [Starting and stopping DSView](#starting-and-stopping-dsview)
         - [Connecting the analyzer](#connecting-the-analyzer)
         - [Running](#running)
         - [Manual traces for other tests](#manual-traces-for-other-tests)
+      - [Creating evidence the suite cannot measure](#creating-evidence-the-suite-cannot-measure)
       - [Evidence needed for a pass](#evidence-needed-for-a-pass)
 - [TODO](#todo)
 - [AI disclaimer](#ai-disclaimer)
@@ -39,7 +42,9 @@
 
 - IEEE-488.1 (GPIB) device
   - Device firmware: `/src`, `/lib`, `/include`
-  - Teensy 4.1 based hardware: `/hw`
+  - Teensy 4.1 test fixture: `/hw/ieee488_device`
+- IEEE-488.1 (GPIB) Logic Analyser connector
+  - `/hw/ieee488_LA_connector`
 - Test tools
   - Software suite: `/tests/visatest` (and unit tests etc...)
 - Documentation: `/docs`. Various relevant documentation that mostly has no official web site.
@@ -94,11 +99,14 @@ Timing is not compliant, but can be used when alone on the bus.
 
 ### Teensy 4.1
 
-Hardware: custom (in this repo, see `/hw`)
+Hardware: custom (in this repo, see `/hw/ieee488_device`)
+
+![image](/hw/ieee488_device/ieee488_device_teensy_3d.png)
+(without the SD card, and without the clips on the connector, couldn't find the correct 3D shape)
 
 Timing is under investigation, but early measurements show most t2 situations to be compliant. The device has passed all tests so far with other active devices on the bus. 
 
-A Kicad schema and board are in this repo. It uses SN75160 and SN75162 drivers, plus level shifters, making it fully HW compatible and level shift safe. The delay introduced by the SN75162 + TXS0108E is only about 15 ns, inbound and outbound, aleviating worries about potential slow behaviour of the drivers.
+The Kicad schema and board are in this repo. It uses SN75160 and SN75162 drivers, plus level shifters, making it fully HW compatible and level shift safe. The delay introduced by the SN75162 + TXS0108E is only about 15 ns, inbound and outbound, aleviating worries about potential slow behaviour of the drivers.
 
 ## Compatibility of the device with gateways
 
@@ -230,6 +238,15 @@ Note that `EOS` and use of `EOI` are made to be mutually exclusive in this devic
 - `SRQ [{MSECS}]` force assertion of SRQ, after an optional delay, where
   - `{MSECS}` is the delay time in milliseconds. The delay will not be reset by other commands (except `*CLS` and `*RST`, but they're supposed to do that), so you can time the SRQ to arrive during a communication. Capped between 0 and 10800000 (3 hours). If 0 or not provided: SRQ is immediate.
 
+**Fault injection** (used by gateway tests 23 and 26; `*RST` disarms both, `*CLS` and device clear don't):
+
+- `HOLDCMD {CODE} {MSECS}` arms a one-time hold of the handshake of the next interface message (ATN asserted) with byte value `{CODE}`. The device accepts the byte, so a clear or trigger takes effect at once, but holds NDAC asserted for `{MSECS}` before completing the handshake. This makes the moment a controller's command is completed known and controllable, where
+  - `{CODE}` is the decimal value of the command byte (0-127), for example 4 for SDC, 20 for DCL, 8 for GET, 17 for LLO and 1 for GTL.
+  - `{MSECS}` is the hold time in milliseconds. Capped between 0 and 10000 (10 secs). 0 disarms.
+- `HOLDCMD?` returns the number of holds performed since the last `HOLDCMD`: 0 or 1.
+- `OFFBUS {MSECS}` takes the device off the bus for `{MSECS}`, starting 50 ms after the command, so the controller can finish the write first. While off the bus the device doesn't drive or handshake any line, and it doesn't respond to its address, as if it were disconnected. It then returns in its power-on interface state (unaddressed, no SRQ), keeping its settings.
+  - `{MSECS}` is the time off the bus in milliseconds. Capped between 1 and 10000 (10 secs).
+
 **Bus timing**:
 
 - `T1 {USECS}` sets the T1 time (settling time for multiline messages) where
@@ -246,6 +263,10 @@ The serial interface menu also gives control over some of these parameters, but 
 Via platformio.
 
 Other plaforms/build methods are also possible, there are few source files.
+
+# IEEE488 Logic Analyser connector
+
+![image](/hw/ieee488_LA_connector/ieee488_LA_connector_3d.png)
 
 # Test tools
 
@@ -396,9 +417,16 @@ Using `-o` overwrites an existing log file rather than appending to it.
 | **Failed (`FAIL` / `FAILED`)** | A check found an unexpected result, or an execution/cleanup error prevented successful completion. Investigate the reported error. |
 | **Incomplete (`INCOMPLETE`)** | A required check could not be decided because setup or evidence was missing, for example a second fixture or a reviewed bus trace. Supply what the message requests; this is not a pass. |
 
+On a gateway, test 1 (Basic) sends `*RST` to an identified `ieee488_device`
+fixture before checking its error queue. This restores the fixture defaults
+without changing its address. If an ASCII read receives leftover binary data
+after an interrupted `RAWRD?`, update the fixture firmware: older firmware can
+resume the binary stream even after `*RST` when it starts a `LONGRD?` reply.
+
 Skipped checks do not make the run unsuccessful, but reduce its coverage.
 Incomplete checks prevent a full pass; unlike failed checks, they do not
-establish that the tested behavior was wrong.
+establish that the tested behavior was wrong. If a VISA test logs an overall
+`INCOMPLETE` result, look above it for the specific reason.
 Tests 2–8 and 11 report `INCOMPLETE` for instruments without the required
 command profile. Use a supported instrument, such as an `ieee488_device` fixture.
 Tests 12–15 require an `ieee488_device` firmware fixture; if the fixture cannot
@@ -479,10 +507,10 @@ stream mode, then rerun; a VCD alone is not a reviewed evidence entry.
 
 | Test | What is needed to complete an `INCOMPLETE` check |
 | --- | --- |
-| **23 — Control** | List 2 distinct fixtures for clear and 3 for full trigger routing with `-a`. Map each required fixture to its own verbose serial console using `--gateway-console`. Review each bus/RPC trace against its request/XID and reply. |
-| **24 — Interrupts** | Add a second addressed requester for overlapping SRQ; use IPv4 and allow gateway-to-host callbacks. Review SRQ edges and serial-poll/RQS. TShark needs one unambiguous flow including its SYN. |
+| **23 — Control** | List 2 distinct fixtures for clear and 3 for full trigger routing with `-a`. Map each required fixture to its own verbose serial console using `--gateway-console`. For the `control.*` entries, run with `--logic-analyzer` and sigrok-cli; otherwise review each bus/RPC trace against its request/XID and reply. |
+| **24 — Interrupts** | Add a second addressed requester for overlapping SRQ; use IPv4 and allow gateway-to-host callbacks. For `interrupt.serial_poll_trace`, run with `--logic-analyzer` and sigrok-cli, or review SRQ edges and serial-poll/RQS. TShark needs one unambiguous flow including its SYN. |
 | **25 — Ordering/timeouts** | Run with `--logic-analyzer` and sigrok-cli, or count partial-write handshakes in `accepted_bytes` and review overlapping calls and noninterleaved bus transfers. Stage a bounded timeout-disable stall/release or review why that facility is not applicable. |
-| **26 — Recovery** | Run with `--logic-analyzer` and sigrok-cli, or count partial-transfer handshakes. Gate the peer mid-transfer and abort before the RPC timeout. For abort-reply order, capture at a gateway-side tap with `--tshark-gateway-side` or provide reviewed evidence. |
+| **26 — Recovery** | Run with `--logic-analyzer` and sigrok-cli, or count partial-transfer handshakes. Gate the peer mid-transfer and abort before the RPC timeout. For abort-reply order, capture at a gateway-side tap with `--tshark-gateway-side` or [provide reviewed evidence](#creating-evidence-the-suite-cannot-measure). |
 | **27 — P0** | Pass Control needs `--gateway-pass-control-address` for a separate, independently controlled peer. The over-limit probe needs `maxRecvSize` below the 1 MiB safety cap. |
 
 For optional LAN evidence, install Wireshark and select a capture interface
@@ -511,10 +539,10 @@ LAN and the bus side of the same run.
 
 | Test | Situation | What the bus trace must show |
 | --- | --- | --- |
-| **23 — Control** | Always for a full pass: every `control.*` evidence entry. The command sequence of each RPC is checked automatically when decoded. | Device/interface clear, trigger, remote and local: the addressed command bytes (ATN asserted) and handshakes before the RPC reply; no bus action for a rejected interface call. |
-| **24 — Interrupts, SRQ** | Always for a full pass: `interrupt.serial_poll_trace`. The poll sequence is checked automatically when decoded. | SRQ edges (also with two requesters), the addressed serial poll (SPE, talk address, status byte, SPD) and RQS acknowledgement; no poll for the rejected interface poll (error 8). |
+| **23 — Control** | Always for a full pass: every `control.*` evidence entry. The command sequence of each RPC is checked automatically when decoded; that the last handshake precedes the reply is measured with the fixture's `HOLDCMD`, without the analyzer. | Device/interface clear, trigger, remote and local: the addressed command bytes (ATN asserted); no bus action for a rejected interface call. |
+| **24 — Interrupts, SRQ** | Always for a full pass: `interrupt.serial_poll_trace`. The poll sequence and the SRQ line are checked automatically when decoded. | SRQ edges (also with two requesters), the addressed serial poll (SPE, talk address, status byte, SPD) and RQS acknowledgement; no poll for the rejected interface poll (error 8). |
 | **25 — Locking, ordering** | `same-target-order` and `partial-timeout-write` (both automatic when decoded); `timeout-disable` only if the gateway has such a facility. | Noninterleaved bus transfers for overlapping same-target calls; the number of data bytes accepted (DAV/NRFD/NDAC handshakes) before the write timed out. |
-| **26 — Recovery** | `partial-timeout-read`, `partial-abort-read`, `partial-abort-write` (automatic when decoded); bus part of `abort-exclusions` and `device-io-errors` when staged. | Accepted data bytes before the timeout or abort, counted from handshakes, not copied from the RPC reply. `abort-reply-order` and `disconnect-channels` are LAN checks (TShark), not analyzer checks. |
+| **26 — Recovery** | `partial-timeout-read`, `partial-abort-read`, `partial-abort-write` (automatic when decoded). | Accepted data bytes before the timeout or abort, counted from handshakes, not copied from the RPC reply. `abort-exclusions` and `device-io-errors` are measured without the analyzer; `abort-reply-order` and `disconnect-channels` are LAN checks (TShark). |
 | **27 — P0** | When you want bus evidence for what RPC replies cannot show. | Addressing and END (EOI with the last byte), Send Command bytes, ATN/REN control, IFC pulse, and with `--gateway-pass-control-address` the TCT command and the handoff. |
 | **1–22** | Not automated. Use the [manual recipe](#manual-traces-for-other-tests) when checking bus behavior, mainly for 20 (REN/LLO), 21 (serial poll/RQS) and 22 (extended talker, OSA). | As required by the check you make. |
 
@@ -561,16 +589,27 @@ capture is saved. These checks are:
 | Test | Case | Decoded check |
 | --- | --- | --- |
 | **23** | Each `… RPC reply=…` case | Device clear: SDC with only the device listening. Interface clear: DCL. Device trigger: GET with only the device listening. Interface trigger: GET to the listeners set up beforehand, unchanged. Device remote: LLO after the device was addressed to listen. Device local: GTL with only the device listening. Rejected interface remote/local: no interface message other than the suite's own UNL/UNT. |
-| **24** | Full serial-poll byte and acknowledgement | The polls are exactly the device's status bytes 00, 41, 01, 00: RQS was acknowledged once, and the rejected interface poll (error 8) didn't poll. |
+| **24** | Full serial-poll byte and acknowledgement | The polls are exactly the device's status bytes 00, 41, 01, 00: RQS was acknowledged once, and the rejected interface poll (error 8) didn't poll. SRQ was asserted once, before the 41 poll, and released by it. |
+| **24** | SRQ enable/channel gates | Each of the four polls finds SRQ asserted and releases it; SRQ was asserted once per request (5). |
+| **24** | Two requesters | Polling one requester leaves SRQ asserted until the other is polled. |
 | **25** | Concurrent same-target I/O → `same-target-order` | The device talks the 32 expected bytes, with interface messages only between the two 16-byte reads. |
 | **25** | Progressing write timeout → `partial-timeout-write` | Data bytes accepted by the device equal the RPC's partial count. |
 | **26** | Read timeout, abort partial read/write → `partial-timeout-read`, `partial-abort-read`, `partial-abort-write` | Data bytes accepted on the bus equal the RPC's partial count. |
 
 A decoded mismatch fails the case, also if the manifest says pass. A decoded
 match makes the evidence entry unnecessary; if there is one anyway, it must
-agree. The `control.*` and `interrupt.serial_poll_trace` entries stay
-required: the decoder doesn't show SRQ or REN levels, and doesn't correlate
-the bus with LAN replies or callbacks.
+agree. The decoder doesn't show SRQ or REN levels: the suite reads those from
+the VCD itself. The bus and LAN captures have no common clock, so the suite
+ties them together in other ways:
+
+- `control.*`: a fixture holds the handshake of the mapped command byte
+  (`HOLDCMD`) for 100, 400 and 800 ms, in random order. The RPC reply must not
+  come before each hold ends; the suite times it. Together with the decoded
+  sequence, this replaces the entry. Rejected interface remote/local need only
+  the decoded sequence.
+- `interrupt.serial_poll_trace`: each callback already follows a Bus Status
+  SRQ high. The decoded poll sequence and the three SRQ checks above replace
+  the entry. With one requester, the two-requester check is `INCOMPLETE`.
 
 The decoder sees only completed handshakes and doesn't check their timing.
 Listener and talker state at the start of a capture is unknown, so checks rely
@@ -713,14 +752,41 @@ dsview-ctl trigger --clear                    # afterwards: DSView keeps the tri
 
 Trigger on channel 2 (IFC) or 7 (REN) for power-on states.
 
+#### Creating evidence the suite cannot measure
+
+After the steps above, only these checks can still need a reviewed entry.
+Each needs equipment or knowledge the suite can't have:
+
+- **`abort-reply-order` (26)**: the order in which the gateway *sends* the
+  abort reply and the original error-23 reply. A capture on the test host shows
+  arrival order on two connections, which the network can reorder. Put a tap
+  or an order-preserving mirror port on the gateway's own link and run with
+  `--tshark IFACE --tshark-gateway-side`. Without that, capture there with any
+  tool and find the two `device_abort` exchanges (an aborted read and an
+  aborted write, from the log's XIDs). Record pass if, for both, the abort
+  reply frame comes before the original call's reply.
+- **`timeout-disable` (25)**: whether the gateway has a LAN-accessible way to
+  disable its I/O timeout. No RPC reveals this. From the gateway's manual or
+  configuration pages, record that there is no such facility. If there is,
+  enable it, start a read from a fixture with `DELAYRD 30000`, show that the
+  read waits beyond the normal timeout, then release it with `device_clear` or
+  `*RST`, and show that a following `*IDN?` works. The capture can be a screen
+  recording or a log.
+- **`interrupt.serial_poll_trace` with one requester (24)**: add a second
+  fixture or a supported HP instrument with `-a`, which lets the suite check
+  overlapping requests itself. Otherwise review an SRQ trace of two
+  instruments requesting service at the same time.
+- **`disconnect-channels` (26)**: run with `--tshark`; reviewed evidence is
+  only needed without TShark.
+
 #### Evidence needed for a pass
 
 | Test | What the reviewed evidence must show |
 | --- | --- |
-| **23 — Control** | For each `control.{clear,trigger,remote,local}.{device,interface}` entry, correlate the RPC with the addressed GPIB commands and show that the last handshake preceded the reply, or that a rejected call caused no bus action. Fixture-effect checks separately need the peers and consoles listed above. |
-| **24 — SRQ** | For `interrupt.serial_poll_trace`, correlate LAN callbacks with physical SRQ edges (including overlapping requesters), the addressed serial poll and RQS acknowledgement. Show that the rejected interface poll (error 8) caused no GPIB poll. |
+| **23 — Control** | Without a decoded trace or `HOLDCMD` firmware: for each `control.{clear,trigger,remote,local}.{device,interface}` entry, correlate the RPC with the addressed GPIB commands and show that the last handshake preceded the reply, or that a rejected call caused no bus action. Fixture-effect checks separately need the peers and consoles listed above. |
+| **24 — SRQ** | Without a decoded trace or a second requester: for `interrupt.serial_poll_trace`, correlate LAN callbacks with physical SRQ edges (including overlapping requesters), the addressed serial poll and RQS acknowledgement. Show that the rejected interface poll (error 8) caused no GPIB poll. |
 | **25 — Ordering and timeouts** | Without a decoded trace: for `same-target-order`, show overlapping LAN calls but noninterleaved GPIB transfers, and for `partial-timeout-write`, count accepted GPIB data bytes. For `timeout-disable`, document the LAN facility and a bounded stall, release and recovery, or why the facility is not applicable. |
-| **26 — Recovery** | Without a decoded trace, count accepted GPIB bytes for `partial-timeout-read`, `partial-abort-read` and `partial-abort-write`. For `abort-exclusions`, show that destroy-link, enable-SRQ, unlock and queued work were not cancelled. For `device-io-errors`, induce a known device-side fault and distinguish error 17 from timeout. The two network checks below also need evidence. |
+| **26 — Recovery** | Without a decoded trace, count accepted GPIB bytes for `partial-timeout-read`, `partial-abort-read` and `partial-abort-write`. `abort-exclusions` is measured when an abort cancels a transfer: the suite queues `device_readstb`, `device_enable_srq`, `device_unlock` and another link's `destroy_link` behind it, and none may be cancelled. `device-io-errors` is measured with the fixture's `OFFBUS`: a write must return error 17 well within its timeout, and a read or serial poll must return 17 or a timeout (15), never success. Trigger and clear are only logged: a controller may complete a command byte without acceptors. The two network checks below also need evidence. |
 
 **`--tshark-gateway-side` changes only test 26's `abort-reply-order` check.** Make sure to enable it only if the `--tshark` designated interface is directly connected to the gateway, in such a way that packet order is respected. Failure to do so can produce a misleading verdict.
 

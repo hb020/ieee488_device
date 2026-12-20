@@ -147,6 +147,7 @@ ieee488_callbacks_t cb = {
     remote_changed,     // remote_changed,
     addressed_changed,  // addressed_changed
     command_seen,       // command_seen
+    device_accept_hold, // accept_hold
 };
 
 /********************************************************************

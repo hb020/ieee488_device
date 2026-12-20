@@ -1,7 +1,7 @@
 import sys
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock, Mock, call, patch
+from unittest.mock import ANY, MagicMock, Mock, call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "visatest"))
 
@@ -143,7 +143,7 @@ class ControlTests(unittest.TestCase):
         self.assertEqual(self.core.generic.call_args_list, [call(self.bus, n) for n in (15, 14, 16, 17)])
         self.assertEqual(self.p.report.failed, 0)
         self.assertEqual(self.p.report.passed, 4)
-        self.assertEqual(self.p.report.incomplete, 20)
+        self.assertEqual(self.p.report.incomplete, 26)  # Includes the six handshake-ordering cases.
         self.assertEqual({args.args[0] for args in self.p.evidence.call_args_list}, {
             f"control.{op}.{kind}" for op in ("clear", "trigger", "remote", "local") for kind in ("interface", "device")
         })
@@ -167,7 +167,8 @@ class ControlTests(unittest.TestCase):
 
         with patch.object(control.visadevice_base, "get_resource_manager", return_value=(rm, "py")) as get_rm, \
              patch.object(control, "_serial_effect", side_effect=partial_observation), \
-             patch.object(control, "_clear_effect"), self.assertLogs(level="WARNING"):
+             patch.object(control, "_clear_effect"), patch.object(control, "_ordering"), \
+             self.assertLogs(level="WARNING"):
             control.run_control(self.p)
         get_rm.assert_called_once_with("py")
         rm.open_resource.assert_called_once_with("ASRL3::INSTR", open_timeout=1000)
@@ -198,3 +199,64 @@ class ControlTests(unittest.TestCase):
         ):
             control.run_control(self.p)
         self.core.destroy_link.assert_called_once_with(self.bus)
+
+    def held_gateway(self, early_ms=0.0, count=1, error=0):
+        """A fake gateway replying `early_ms` before the fixture's hold ends, and a fake host clock."""
+        now = [0.0]
+        holds = []
+
+        def write(lid, data, **kwargs):
+            if data.startswith(b"HOLDCMD ") and data != b"HOLDCMD 0 0\n":
+                holds.append(int(data.split()[2]))
+            return 0, len(data)
+
+        def generic(lid, proc, io_timeout_ms):
+            now[0] += max(0, holds[-1] - early_ms) / 1000
+            return error
+
+        self.core.reset_mock()
+        self.core.device_write.side_effect = write
+        self.core.device_read.side_effect = lambda *a, **k: (0, 4, f"{count}\n".encode())
+        self.core.generic.side_effect = generic
+        return now, holds
+
+    def test_ordering_requires_the_reply_after_each_held_handshake(self):
+        for early_ms, expected in ((0.0, None), (1.0, None), (50.0, AssertionError)):
+            with self.subTest(early_ms=early_ms):
+                now, holds = self.held_gateway(early_ms)
+                run = lambda: control._ordering(self.p, self.bus, control.CLEAR, False, holds=(100, 400),
+                                                clock=lambda: now[0], shuffle=lambda order: order.reverse())
+                if expected:
+                    with self.assertRaisesRegex(expected, "before the 0x04 handshake held for 400 ms"):
+                        run()
+                else:
+                    run()
+                    self.assertEqual(holds, [400, 100])
+                    self.core.generic.assert_called_with(21, control.CLEAR, io_timeout_ms=3100)
+
+    def test_ordering_is_incomplete_without_the_command_or_on_a_bus_timeout(self):
+        for count, error, message in ((0, 0, "sent no 0x08"), (1, 15, "error 15 during a 100 ms")):
+            with self.subTest(count=count, error=error):
+                now, _ = self.held_gateway(count=count, error=error)
+                with self.assertRaisesRegex(IncompleteTest, message):
+                    control._ordering(self.p, self.bus, control.TRIGGER, True, holds=(100,), clock=lambda: now[0])
+                disarmed = call(21, b"HOLDCMD 0 0\n", end=True, io_timeout_ms=ANY) in \
+                    self.core.device_write.call_args_list
+                self.assertEqual(disarmed, not count)
+        self.core.device_read.side_effect = lambda *a, **k: (15, 0, b"")
+        with self.assertRaisesRegex(IncompleteTest, "reflash"):
+            control._ordering(self.p, self.bus, control.CLEAR, False)
+
+    def test_capture_evidence_needs_the_sequence_and_the_held_handshake(self):
+        sequence = Mock()
+        self.p.bus_result = Mock(return_value=sequence)
+        control._measured(self.p, "control.local.interface", "", {}, True)
+        for held, expected in (({}, IncompleteTest), ({"k": AssertionError("early")}, AssertionError),
+                               ({"k": None}, None)):
+            with self.subTest(held=held):
+                if expected:
+                    with self.assertRaises(expected):
+                        control._measured(self.p, "k", "", held, False)
+                else:
+                    control._measured(self.p, "k", "", held, False)
+        self.assertEqual(sequence.call_count, 4)

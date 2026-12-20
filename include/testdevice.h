@@ -21,6 +21,14 @@ bool device_rx_ready(void);
  */
 void device_rx(uint8_t byte, bool end);
 
+/** @brief Postpone NDAC release after an armed command byte (HOLDCMD, one-shot).
+ * @param byte The accepted byte.
+ * @param atn True for a command byte.
+ * @param first True on the first call for this byte.
+ * @return true while the hold lasts.
+ */
+bool device_accept_hold(uint8_t byte, bool atn, bool first);
+
 /** @brief Handle a device clear (DC1, 2.10) command.
  * @param selected True if the device is addressed, false if it is a universal clear.
  */
