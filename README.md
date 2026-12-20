@@ -2,6 +2,7 @@
 
 **Table of Contents**
 
+- [Why](#why)
 - [Directory structure](#directory-structure)
 - [IEEE-488.1 (GPIB) device](#ieee-4881-gpib-device)
   - [Status](#status)
@@ -19,8 +20,8 @@
     - [Electrical/HAL assumptions](#electricalhal-assumptions)
   - [IEEE-488.1 SCPI test commands](#ieee-4881-scpi-test-commands)
   - [Building and flashing](#building-and-flashing)
-- [IEEE488 Logic Analyser connector](#ieee488-logic-analyser-connector)
-- [Test tools](#test-tools)
+- [IEEE488 Logic Analyzer connector](#ieee488-logic-analyzer-connector)
+- [VISA Test tools](#visa-test-tools)
     - [Test outcomes](#test-outcomes)
     - [Tests 20–22: local GPIB protocol](#tests-2022-local-gpib-protocol)
     - [Tests 23–27: LAN gateway raw-RPC checks](#tests-2327-lan-gateway-raw-rpc-checks)
@@ -38,16 +39,21 @@
 - [TODO](#todo)
 - [AI disclaimer](#ai-disclaimer)
 
+# Why
+
+The main goal of this repository to provide a set of tools to test VXI-11.2 gateways. It holds a test device to be connected to the IEEE488 (GPIB) bus, and can perform network and logic analyzer captures to complete the tests.
+
+It also provides tests for other devices via VISA, whether they are connected via socket, HiSLIP or VXI-11.
+
 # Directory structure
 
 - IEEE-488.1 (GPIB) device
   - Device firmware: `/src`, `/lib`, `/include`
   - Teensy 4.1 test fixture: `/hw/ieee488_device`
-- IEEE-488.1 (GPIB) Logic Analyser connector
+- IEEE-488.1 (GPIB) Logic Analyzer connector
   - `/hw/ieee488_LA_connector`
-- Test tools
-  - Software suite: `/tests/visatest` (and unit tests etc...)
-- Documentation: `/docs`. Various relevant documentation that mostly has no official web site.
+- VISA Software test suite: `/tests/visatest` (and unit tests etc...)
+- Documentation: `/docs`. Various relevant documentation that mostly no longer has an official web site.
 
 # IEEE-488.1 (GPIB) device
 
@@ -264,11 +270,11 @@ Via platformio.
 
 Other plaforms/build methods are also possible, there are few source files.
 
-# IEEE488 Logic Analyser connector
+# IEEE488 Logic Analyzer connector
 
 ![image](/hw/ieee488_LA_connector/ieee488_LA_connector_3d.png)
 
-# Test tools
+# VISA Test tools
 
 In `/tests/visatest`, there is a test suite (that can be used from automated test tools) for testing a wide range of things regarding VXI-11.2, VXI-11, Hislip and raw socket VISA communication.
 

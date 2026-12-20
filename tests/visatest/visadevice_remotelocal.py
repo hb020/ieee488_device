@@ -68,6 +68,6 @@ class visadevice_remotelocal(visadevice_base.visadevice_base):
         # A query would change the state again, so the transitions are not independently verified.
         if rv:
             raise IncompleteTest(
-                "remote/local commands were accepted, but neither state transition was independently observed"
+                "remote/local commands were accepted, but manual observation is needed to confirm the reaction."
             )
         return False

@@ -184,7 +184,7 @@ def _ordering(p, bus, proc, interface, *, holds=HOLDS_MS, clock=time.monotonic, 
                 if not count:
                     write_all(p.core, fixture.lid, b"HOLDCMD 0 0\n", end=True)
             if not count:
-                raise IncompleteTest(f"the gateway sent no {code:#04x} to {address}; see the bus sequence check")
+                raise IncompleteTest(f"the gateway sent no {code:#04x} to {address}; consequence of the bus sequence fail above.")
             if error:
                 raise IncompleteTest(f"proc {proc} returned error {error} during a {hold} ms handshake hold; the "
                                      "gateway's bus timeout may be shorter than the hold")

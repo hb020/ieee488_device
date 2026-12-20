@@ -142,7 +142,7 @@ class IncompleteOutcomeTests(unittest.TestCase):
         tester._inst_contexts = {}
         instrument = Instrument()
         with patch("visadevice_remotelocal.time.sleep"):
-            with self.assertRaisesRegex(IncompleteTest, "neither state transition"):
+            with self.assertRaisesRegex(IncompleteTest, "manual observation is needed"):
                 tester.test_instrument(1, {"inst": instrument}, 0)
 
         self.assertEqual(len(instrument.operations), 2)

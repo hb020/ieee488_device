@@ -8,7 +8,7 @@
 	)
 	(paper "A4")
 	(title_block
-		(title "GPIB to Logic Analyser breakout")
+		(title "GPIB to Logic Analyzer breakout")
 		(rev "1.0")
 	)
 	(layers

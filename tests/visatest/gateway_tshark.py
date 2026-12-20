@@ -4,6 +4,7 @@ import csv
 import io
 import logging
 import os
+import re
 import shutil
 import signal
 import socket
@@ -37,6 +38,7 @@ class Capture:
         self.host = str(IPv4Address(socket.gethostbyname(host)))
         self.gateway_side = gateway_side
         self.process: subprocess.Popen[bytes] | None = None
+        self.dropped_packets: int | None = None
         self.calls: dict[str, tuple[Flow, int, int, int, int]] = {}
         self.overlap: list[tuple[Flow, int]] = []
         self.aborts: dict[str, tuple[Flow, Flow, int, int]] = {}
@@ -113,8 +115,11 @@ class Capture:
         time.sleep(0.5)
         premature = self.process.poll() is not None
         diagnostic = self._shutdown()
+        self.dropped_packets = _capture_dropped_packets(diagnostic)
         if premature or self.process.returncode != 0:
             raise CaptureError(f"TShark stopped unexpectedly ({self.path}): {diagnostic}")
+        if self.dropped_packets:
+            logging.getLogger(__name__).warning("TShark reports %d dropped capture packets", self.dropped_packets)
         logging.getLogger(__name__).info("Saved TShark capture: %s", self.path)
 
     def __exit__(self, _exc_type: type[BaseException] | None, _exc_value: BaseException | None,
@@ -133,7 +138,7 @@ class Capture:
         if result.returncode:
             raise CaptureError(f"TShark cannot decode {self.path}: {result.stderr.strip()}")
         try:
-            return Trace(result.stdout)
+            return Trace(result.stdout, capture_dropped=self.dropped_packets or 0)
         except (ValueError, ArithmeticError, csv.Error) as exc:
             raise CaptureError(f"Invalid TShark field output for {self.path}: {exc}") from exc
 
@@ -153,7 +158,8 @@ def flow(sock: socket.socket) -> Flow:
 _FIELDS = ("frame.number", "frame.time_epoch", "ip.src", "tcp.srcport", "ip.dst", "tcp.dstport", "tcp.stream",
            "tcp.flags", "tcp.len", "rpc.xid", "rpc.msgtyp", "rpc.program", "rpc.procedure", "vxi11_core.error",
            "vxi11_core.lid", "vxi11_intr.handle", "tcp.analysis.lost_segment", "tcp.analysis.retransmission",
-           "tcp.analysis.out_of_order", "tcp.analysis.ack_lost_segment", "tcp.segment.count")
+           "tcp.analysis.out_of_order", "tcp.analysis.ack_lost_segment", "tcp.segment.count", "tcp.seq_raw",
+           "tcp.payload")
 
 
 @dataclass
@@ -172,8 +178,28 @@ class Packet:
     error: str
     lid: str
     handle: str
-    uncertain: bool
+    lost_segment: bool
+    retransmission: bool
+    out_of_order: bool
+    ack_lost_segment: bool
     segmented: bool
+    seq: int | None
+    payload: bytes
+
+
+_CAPTURE_DROP_PATTERNS = (
+    re.compile(r"Packets received/dropped on interface .+?:\s*\d+/(\d+)\s*\(libpcap\)", re.IGNORECASE),
+    re.compile(r"Packets dropped by (?:kernel|interface):\s*(\d+)", re.IGNORECASE),
+)
+
+
+def _capture_dropped_packets(diagnostic: str) -> int | None:
+    """Return a reported capture-drop count, or None when the backend gives no count."""
+    for pattern in _CAPTURE_DROP_PATTERNS:
+        match = pattern.search(diagnostic)
+        if match:
+            return int(match.group(1))
+    return None
 
 
 def _one(frames: list[Packet], what: str) -> Packet:
@@ -185,29 +211,101 @@ def _one(frames: list[Packet], what: str) -> Packet:
 
 
 class Trace:
-    def __init__(self, fields: str):
+    def __init__(self, fields: str, *, capture_dropped: int = 0):
         self.frames: list[Packet] = []
         self.callbacks: list[tuple[int, str, str]] = []
+        self.capture_dropped = capture_dropped
         for row in csv.reader(io.StringIO(fields), delimiter="\t"):
             (number, stamp, src, sport, dst, dport, stream, flags, size, xid, message, program, proc, error, lid,
-             handle, lost, retransmission, reordered, missed_ack_data, segments) = row
+             handle, lost, retransmission, reordered, missed_ack_data, segments, seq, payload) = row
             if program == "395185" and message == "0" and proc == "30":
                 self.callbacks.append((int(number), f"TCP stream {stream}" if stream else "UDP", handle))
             if not stream:
                 continue
+            payload_bytes = bytes.fromhex(payload.replace(":", "")) if payload else b""
             self.frames.append(Packet(int(number), Decimal(stamp), (src, int(sport)), (dst, int(dport)), stream,
                                       int(flags, 16), int(size), xid, message, program, proc, error, lid,
-                                      handle.replace(":", ""), bool(lost or retransmission or reordered or missed_ack_data),
-                                      bool(segments)))
+                                      handle.replace(":", ""), bool(lost), bool(retransmission), bool(reordered),
+                                      bool(missed_ack_data), bool(segments), int(seq) if seq else None, payload_bytes))
 
     def _connection(self, endpoints: Flow) -> list[Packet]:
         local, peer = endpoints
         packets = [p for p in self.frames if (p.src, p.dst) in ((local, peer), (peer, local))]
-        if (len({p.stream for p in packets}) != 1 or not any(p.flags & 2 for p in packets)
-                or any(p.uncertain for p in packets)):
-            raise IncompleteTest(f"missing, reused, or ambiguous TCP connection {endpoints}; capture one complete, "
-                                  "non-reused flow including its SYN on the client/gateway path")
+        streams = {p.stream for p in packets}
+        if len(streams) > 1:
+            raise IncompleteTest(f"multiple TCP streams used the same endpoints {endpoints}; capture one complete, "
+                                  "non-reused flow including its SYN")
+        if not packets or not any(p.flags & 2 for p in packets):
+            raise IncompleteTest(f"TCP SYN is missing for connection {endpoints}; capture from before the connection "
+                                  "opens on the client/gateway path")
+        if self.capture_dropped:
+            raise IncompleteTest(f"TShark reports {self.capture_dropped} dropped capture packet(s); repeat the capture "
+                                  "with less traffic or a closer capture interface")
+        if any(p.ack_lost_segment for p in packets):
+            raise IncompleteTest(f"TCP ACK confirms data missing from capture on connection {endpoints}; repeat the "
+                                  "capture on the client/gateway path")
+        self._validate_tcp_segments(packets, endpoints)
         return packets
+
+    @staticmethod
+    def _validate_tcp_segments(packets: list[Packet], endpoints: Flow) -> None:
+        directions = {(endpoints[0], endpoints[1]), (endpoints[1], endpoints[0])}
+        for direction in directions:
+            sent = [p for p in packets if (p.src, p.dst) == direction]
+            syn = next((p for p in sent if p.flags & 2), None)
+            origin = syn.seq + 1 if syn and syn.seq is not None else next(
+                (p.seq for p in sent if p.seq is not None), None
+            )
+            byte_map: dict[int, int] = {}
+            for packet in sent:
+                if packet.seq is None:
+                    if packet.size or packet.flags & 2:
+                        raise IncompleteTest(f"TCP sequence number is unavailable in frame {packet.number}; "
+                                              "capture the full RPC exchange")
+                    continue
+                if packet.size != len(packet.payload):
+                    raise IncompleteTest(f"TCP payload is unavailable or truncated in frame {packet.number}; "
+                                          "capture the full RPC exchange")
+                offset = ((packet.seq - origin + (1 if packet.flags & 2 else 0)) & 0xFFFFFFFF
+                          if origin is not None else 0)
+                if packet.payload:
+                    overlap = False
+                    for index, value in enumerate(packet.payload):
+                        position = offset + index
+                        previous = byte_map.get(position)
+                        if previous is not None:
+                            overlap = True
+                            if previous != value:
+                                raise IncompleteTest(f"conflicting TCP bytes overlap in frame {packet.number}; "
+                                                      "repeat the capture to verify the RPC exchange")
+                        else:
+                            byte_map[position] = value
+                    if packet.retransmission and not overlap:
+                        raise IncompleteTest(f"TShark flagged frame {packet.number} as a retransmission, but no "
+                                              "matching earlier TCP bytes were captured")
+                elif packet.retransmission:
+                    prior = any(
+                        earlier.number < packet.number and earlier.seq == packet.seq and
+                        (earlier.flags & 0x07) == (packet.flags & 0x07)
+                        for earlier in sent
+                    )
+                    if not prior:
+                        raise IncompleteTest(f"TShark flagged frame {packet.number} as a retransmission, but no "
+                                              "matching earlier TCP control segment was captured")
+
+            if any(packet.lost_segment for packet in sent) and not byte_map:
+                raise IncompleteTest(f"TShark reports a missing TCP segment on connection {endpoints}, but no "
+                                      "captured payload can resolve it; repeat the capture on the client/gateway path")
+            if byte_map:
+                positions = sorted(byte_map)
+                gap = (0, positions[0] - 1) if origin is not None and positions[0] else None
+                if gap is None:
+                    gap = next(((left + 1, right - 1) for left, right in zip(positions, positions[1:])
+                                if right != left + 1), None)
+                if gap:
+                    raise IncompleteTest(f"TCP data is missing from capture on connection {endpoints} "
+                                          f"(sequence gap {gap[0]}–{gap[1]}); repeat the capture on the "
+                                          "client/gateway path")
 
     def _rpc(self, endpoints: Flow, xid: int, proc: int) -> tuple[Packet, Packet]:
         packets = [p for p in self._connection(endpoints) if p.program == "395183" and
