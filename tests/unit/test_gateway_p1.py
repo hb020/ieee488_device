@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "visatest"))
 
 from gateway_locking import _not_early, _ordering, _overlap
 from gateway_p1_common import BenchUnsafe, P1Bench, require_error
-from gateway_rawrpc import IncompleteCheck, Link, RpcAcceptError, RpcClient, Vxi11Core, XdrReader
+from gateway_rawrpc import IncompleteTest, Link, RpcAcceptError, RpcClient, Vxi11Core, XdrReader
 from gateway_recovery import _abort_operation, _invalid_links, _no_listener, _reconnect
 
 
@@ -45,7 +45,7 @@ class BenchResultsTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 P1Bench(*args, "other")
             p = P1Bench(*args, "trial")
-            with self.assertRaises(IncompleteCheck):
+            with self.assertRaises(IncompleteTest):
                 p.partial("bytes", 5)
             (path.parent / "bus.csv").write_text("fixture,5")
             with self.assertRaisesRegex(AssertionError, "RPC returned 7"):
@@ -168,7 +168,7 @@ class LockRecoveryTests(unittest.TestCase):
 
     def test_abort_distinguishes_completion_wrong_link_and_queued_cancellation(self):
         for ready, error, count, queued_error, expected in (
-            (True, 0, 96, 0, IncompleteCheck), (True, 23, 4, 0, AssertionError),
+            (True, 0, 96, 0, IncompleteTest), (True, 23, 4, 0, AssertionError),
             (True, 4, 0, 0, AssertionError), (False, 23, 4, 23, AssertionError),
             (False, 23, 4, 0, None),
         ):
@@ -217,7 +217,7 @@ class SelectionTests(unittest.TestCase):
         p = Mock(addresses=["7"])
         p.peer.return_value = nullcontext(Link(7, 1024, 4000))
         p.core.device_read.return_value = (0, 4, b"Keysight Technologies,34465A,0,1\n")
-        with patch("gateway_interrupt.write_all") as write, self.assertRaisesRegex(IncompleteCheck, "unsupported SRQ"):
+        with patch("gateway_interrupt.write_all") as write, self.assertRaisesRegex(IncompleteTest, "unsupported SRQ"):
             identify_srq_peers(p)
         write.assert_called_once_with(p.core, 7, b"*IDN?\n", end=True)
 
@@ -429,10 +429,10 @@ class SelectionTests(unittest.TestCase):
         with patch("sys.argv", args), patch.object(adapter, "Vxi11Core"), \
                 patch.object(P1Bench, "link", return_value=nullcontext(Link(3, 1024, 4000))), \
                 patch.object(adapter, "bus_status", side_effect=[7, 1, 1]), \
-                patch.object(adapter, "write_all") as write, patch.object(adapter, "run_gateway_rawrpc") as p0, \
+                patch.object(adapter, "require_fixture") as require, patch.object(adapter, "run_gateway_rawrpc") as p0, \
                 self.assertLogs(level="INFO") as logs, self.assertRaises(SystemExit) as exc:
             run.main()
-        write.assert_not_called()
+        require.assert_not_called()
         p0.assert_not_called()
         self.assertEqual(exc.exception.code, 1)
         self.assertIn("Run stopped: INCOMPLETE", logs.output[-1])
@@ -467,8 +467,7 @@ class SelectionTests(unittest.TestCase):
                     patches.enter_context(patch.object(run, name, replacement))
             patches.enter_context(patch.object(adapter, "Vxi11Core"))
             patches.enter_context(patch.object(adapter, "bus_status", side_effect=lambda core, lid, s: {8: 7, 5: 1, 2: 0}[s]))
-            patches.enter_context(patch.object(adapter, "write_all"))
-            patches.enter_context(patch.object(adapter, "expect_read"))
+            patches.enter_context(patch.object(adapter, "require_fixture"))
             patches.enter_context(patch.object(adapter, "identify_srq_peers", side_effect=lambda p: (p.addresses, None)))
             patches.enter_context(patch.object(P1Bench, "link", lambda *a, **k: nullcontext(Link(3, 1024, 4000))))
             for n, name in enumerate(("run_control", "run_interrupt", "run_locking", "run_recovery"), 23):

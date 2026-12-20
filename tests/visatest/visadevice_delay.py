@@ -4,11 +4,14 @@ from visadevice_helpers import ieee488_device_longrd_query, ieee488_device_longw
 import time
 
 import visadevice_base
+from visatest_outcomes import IncompleteTest
 
 logger = logging.getLogger(__name__)
 
 
 class visadevice_delay(visadevice_base.visadevice_base):
+    required_instrument_fixture = "ieee488_device firmware"
+
 #region overrides
     ###############################################################################################
     @classmethod
@@ -112,8 +115,7 @@ class visadevice_delay(visadevice_base.visadevice_base):
                 expected_len = nr_of_bytes - 2
                 cmd_test, expected_reply = ieee488_device_longrd_query(expected_len)
         if len(cmd_test) == 0:
-            # self.logger.warning(f"instrument nr {inst_nr}: idn \"{idn}\" is not supported for end condition tests")
-            return {}
+            raise IncompleteTest(f"delay tests require an {self.required_instrument_fixture} fixture at this address")
         ret.update({
                     "cmd_setup": cmd_setup,
                     "delay_time_ms": delay_time_ms,

@@ -6,6 +6,8 @@ import pyvisa
 import pyvisa.constants
 import logging
 
+from visatest_outcomes import IncompleteTest
+
 # region General setup
 # resource_managers: the below plus default
 # On MacOS, only pyvisa-py and NI-VISA are supported, but the latter only as "default"
@@ -29,6 +31,7 @@ class visadevice_base(object):
     Base class for VXI-11 tests.
     """
 
+    required_instrument_fixture: str | None = None
     skipped: int = 0  # number of tests skipped in this test class
     options: dict = {}
 
@@ -67,6 +70,7 @@ class visadevice_base(object):
         self.skipped = 0
         self.succeeded = 0
         self.failed = 0
+        self.incomplete = 0
         self.device_ip = device_ip
         self.inst_addresses = self.validate_instrument_addresses(inst_addresses, resource_type)
         if self.inst_addresses is None:
@@ -336,6 +340,11 @@ class visadevice_base(object):
         try:
             inst = self.rm.open_resource(resource_name)
         except Exception as e:
+            if self.required_instrument_fixture:
+                raise IncompleteTest(
+                    f"{resource_name}: required {self.required_instrument_fixture} fixture is unavailable; "
+                    "connect it at this address"
+                ) from e
             self.logger.error(f"Failed to open {resource_name}: {e}")
             return 1, str(e)
         inst.timeout = 1000
@@ -364,6 +373,12 @@ class visadevice_base(object):
                 if idn == "":
                     idn = inst.query("*ID?").strip()  # this will have provoked an error to appear in the error queue
             except pyvisa.VisaIOError as e:
+                if self.required_instrument_fixture:
+                    self.close_instrument(inst_nr)
+                    raise IncompleteTest(
+                        f"{resource_name}: cannot confirm required {self.required_instrument_fixture} fixture; "
+                        "check that it is connected and responding to *IDN?"
+                    ) from e
                 self.logger.error(f"Failed to query IDN for {resource_name}: {e}")
                 try:
                     # This might crash as well...
@@ -377,7 +392,11 @@ class visadevice_base(object):
         self._inst_contexts[inst_nr]["opened"] = True
         self._inst_contexts[inst_nr]["inst"] = inst
 
-        context = self.get_instrument_commands(inst_nr, idn, test)
+        try:
+            context = self.get_instrument_commands(inst_nr, idn, test)
+        except IncompleteTest:
+            self.close_instrument(inst_nr)
+            raise
 
         if len(context) == 0 or "cmds_init" not in context or len(context["cmds_init"]) == 0:
             self.logger.debug(f'No suitable commands for {resource_name} with IDN "{idn}".')
@@ -486,6 +505,7 @@ class visadevice_base(object):
         - self.skipped: number of tests skipped in this test class
         - self.succeeded: number of tests done in this test class
         - self.failed: number of tests failed in this test class
+        - self.incomplete: number of tests whose result could not be established
 
         :param test: The test to run. The number is from the index from `testmethods()`.
         :type test: int
@@ -498,11 +518,18 @@ class visadevice_base(object):
         self.skipped = 0
         self.succeeded = 0
         self.failed = 0
+        self.incomplete = 0
         # run the test for all instruments
         for inst_nr, context in self._inst_contexts.items():
             resource_name = context["resource_name"]
             self.logger.info(f"Connecting to instrument {inst_nr} at {resource_name}")
-            r, reason = self.open_instrument(inst_nr, test)
+            try:
+                r, reason = self.open_instrument(inst_nr, test)
+            except IncompleteTest as exc:
+                self.logger.warning(f"INCOMPLETE instrument {inst_nr} at {resource_name}: {exc}")
+                self.incomplete += 1
+                all_passed = False
+                continue
             if r > 0:
                 self.logger.error(f"Failed to setup instrument {inst_nr} at {resource_name}: {reason}")
                 self.failed += 1
@@ -520,15 +547,24 @@ class visadevice_base(object):
                 self.failed += 1
                 continue
 
-            if not self.test_instrument(inst_nr, context, test):
+            try:
+                passed = self.test_instrument(inst_nr, context, test)
+            except IncompleteTest as exc:
+                self.logger.warning(f"INCOMPLETE instrument {inst_nr} at {resource_name}: {exc}")
+                self.incomplete += 1
                 all_passed = False
-                self.failed += 1
             else:
-                self.succeeded += 1
+                if not passed:
+                    all_passed = False
+                    self.failed += 1
+                else:
+                    self.succeeded += 1
             self.close_instrument(inst_nr)
 
         if self.failed == 0:
-            if self.skipped == 0:
+            if self.incomplete:
+                self.logger.warning("INCOMPLETE")
+            elif self.skipped == 0:
                 self.logger.info(f"OK")
             else:
                 if self.succeeded == self.skipped:

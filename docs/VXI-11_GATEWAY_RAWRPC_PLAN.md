@@ -128,6 +128,17 @@ reverse callback ports can vary. The files include instrument payloads.
   observing gateway egress directly (for example a gateway-side tap). An
   ordinary client capture does not establish transmit order across streams.
 
+### Optional GPIB logic-analyzer capture
+
+`--logic-analyzer {manual,auto} DIRECTORY` records the bus side with a DSView logic
+analyzer through `dsview-ctl`: one VCD per case of 23–26 and per bus phase
+of 27. A trace that ended before its operations finished leaves the check
+`INCOMPLETE`. Installation, wiring, the channel-map override and which checks
+need a trace are in the README section
+[GPIB bus traces with a logic analyzer](../README.md#gpib-bus-traces-with-a-logic-analyzer).
+The VCDs are acquisitions to review and cite in the evidence manifest, not
+automatic verdicts.
+
 Capture results never substitute for physical evidence. Missing or ambiguous
 wire observations cannot pass a check; a matching reviewed manifest can
 supplement an inconclusive observation, but cannot override an observed

@@ -4,6 +4,7 @@ import pyvisa
 import pyvisa.constants
 import time
 import visadevice_base
+from visadevice_base import IncompleteTest
 
 logger = logging.getLogger(__name__)
 
@@ -36,10 +37,20 @@ class visadevice_remotelocal(visadevice_base.visadevice_base):
         try:
             inst.control_ren(pyvisa.constants.RENLineOperation.asrt_address_llo) # remote
             self.logger.debug(f"instrument nr {inst_nr}: Controlled REN: asrt_address_llo")
+        except NotImplementedError as e:
+            raise IncompleteTest(
+                "VISA backend does not implement REN control; use a backend and instrument that support it"
+            ) from e
+        except pyvisa.VisaIOError as e:
+            if e.error_code == pyvisa.constants.VI_ERROR_NSUP_OPER:
+                raise IncompleteTest(
+                    "VISA backend does not support REN control; use a backend and instrument that support it"
+                ) from e
+            self.logger.error(f"instrument nr {inst_nr}: Failed to control REN: asrt_address_llo: {e}")
+            return False
         except Exception as e:
-            self.logger.warning(f"instrument nr {inst_nr}: Failed to control REN: asrt_address_llo: {e}")
-            self.skipped += 1
-            return True
+            self.logger.error(f"instrument nr {inst_nr}: Failed to control REN: asrt_address_llo: {e}")
+            return False
         
         sleeptime = 2
         self.logger.info(f"instrument nr {inst_nr}: should be remote now for {sleeptime} seconds")
@@ -54,5 +65,9 @@ class visadevice_remotelocal(visadevice_base.visadevice_base):
         sleeptime = 1
         self.logger.info(f"instrument nr {inst_nr}: should be local now")
         time.sleep(sleeptime)
-        # NO check for errors, as that makes it remote again
-        return rv
+        # A query would change the state again, so the transitions are not independently verified.
+        if rv:
+            raise IncompleteTest(
+                "remote/local commands were accepted, but neither state transition was independently observed"
+            )
+        return False

@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "visatest"))
 
 import gateway_interrupt as intr
-from gateway_rawrpc import DOCMD_BUS_STATUS, IncompleteCheck, Link
+from gateway_rawrpc import DOCMD_BUS_STATUS, IncompleteTest, Link
 
 
 class Bench:
@@ -176,7 +176,7 @@ class InterruptTests(unittest.TestCase):
     def test_two_peer_case_needs_distinct_fixture_addresses(self):
         bench = Bench()
         bench.addresses = ["5", "05"]
-        with self.assertRaises(IncompleteCheck):
+        with self.assertRaises(IncompleteTest):
             intr._overlap(bench)
         self.assert_restored(bench)
 

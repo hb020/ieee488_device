@@ -23,6 +23,7 @@ import resource
 
 import pyvisa.util
 
+from gateway_logic_analyzer import CONTROL_MODES, SIGNALS, LogicAnalyzer, LogicAnalyzerError, load_channel_map
 from gateway_tshark import Capture, CaptureError
 from visadevice_base import visadevice_base
 from visadevice_testsrq import visadevice_testsrq
@@ -36,6 +37,7 @@ from visadevice_remotelocal import visadevice_remotelocal
 from visadevice_attributes import visadevice_attributes
 from visadevice_protocol import visadevice_protocol
 from visadevice_gateway_rawrpc import visadevice_gateway_rawrpc
+import atexit
 import logging
 import argparse
 import sys
@@ -225,9 +227,18 @@ def _main(cleanup: ExitStack):
                              f"A client capture can establish disconnect-channels in test {recovery_test}, not gateway transmit order.\n"
                              "No LAN capture replaces physical GPIB traces, fixture observations or controlled fault tests.")
     parser.add_argument("--tshark-gateway-side", action="store_true",
-                        help=f"Let test {recovery_test} verify from the capture that the gateway sent the abort reply before error 23.\n"
-                             "Use only with a gateway-link tap or an order-preserving mirror of the gateway port.\n"
-                             "Seeing every reply at the client proves arrival order, not send order across TCP connections.")
+                        help=f"Let test {recovery_test} verify from the capture the exact packet order at the gateway.\n"
+                             "Use only with a gateway-link tap or an order-preserving mirror of the gateway port,\n"
+                             "specifying otherwise may lead to false test results.")
+    parser.add_argument("--logic-analyzer", nargs=2, metavar=("{manual,auto}", "DIRECTORY"),
+                        help=f"Trace the GPIB bus with a DSView logic analyzer (dsview-ctl) in tests {raw_tests}. Off by default.\n"
+                             f"Saves one VCD per case of {p1_tests} and per bus phase of {p0_test}, for --gateway-evidence review.\n"
+                             "Use 'manual' to start and set up DSView yourself, or 'auto' to let the suite do it.\n"
+                             "A trace that does not cover its operations leaves the check INCOMPLETE.")
+    parser.add_argument("--logic-analyzer-map", metavar="JSON",
+                        help="Override the analyzer wiring with a JSON object mapping each of the 16 signals\n"
+                             f"({', '.join(SIGNALS)}) to an analyzer channel.\n"
+                             "Default: channels 0–15 in that order.")
     parser.add_argument(
         "-L",
         "--log-level",
@@ -272,6 +283,20 @@ def _main(cleanup: ExitStack):
     if args.tshark and (args.type != "gateway" or args.info or args.discover is not False or args.attributes
                         or not any(n == 0 or n in raw_rpc[:-1] for n in args.test) or not args.gateway_isolated_bus):
         parser.error(f"--tshark requires --type gateway, --gateway-isolated-bus and a selected test in {p1_tests}")
+    if args.logic_analyzer_map and not args.logic_analyzer:
+        parser.error("--logic-analyzer-map requires --logic-analyzer")
+    if args.logic_analyzer and (args.type != "gateway" or args.info or args.discover is not False or args.attributes
+                                or not any(n == 0 or n in raw_rpc for n in args.test) or not args.gateway_isolated_bus):
+        parser.error(f"--logic-analyzer requires --type gateway, --gateway-isolated-bus and a selected test in {raw_tests}")
+    analyzer = None
+    if args.logic_analyzer:
+        control, directory = args.logic_analyzer
+        if control not in CONTROL_MODES:
+            parser.error(f"--logic-analyzer control must be one of {', '.join(CONTROL_MODES)}")
+        try:
+            analyzer = LogicAnalyzer(Path(directory), load_channel_map(args.logic_analyzer_map), control=control)
+        except (ValueError, LogicAnalyzerError) as exc:
+            parser.error(str(exc))
     logprefix = ContextVar("logprefix", default="-")
 
     def add_logprefix(record: logging.LogRecord) -> bool:
@@ -387,6 +412,14 @@ def _main(cleanup: ExitStack):
         
 
     # determine tests to run
+    if analyzer is not None:
+        # Also runs on sys.exit and on an interrupt, so a DSView started here is always quit.
+        atexit.register(analyzer.close)
+        try:
+            analyzer.preflight()
+        except (LogicAnalyzerError, OSError) as exc:
+            logger.error("Logic analyzer: %s", exc)
+            sys.exit(1)
     ok = True
     gateway_rawrpc_failed = False
     skipped = 0
@@ -407,6 +440,9 @@ def _main(cleanup: ExitStack):
                     options["tshark"] = capture_stack.enter_context(capture)
                 except (CaptureError, OSError) as exc:
                     parser.error(f"cannot start requested capture: {exc}")
+            if analyzer is not None and global_test_nr in raw_rpc:
+                analyzer.group = global_test_nr
+                options["logic_analyzer"] = analyzer
             try:
                 t = tester(visa_provider, device_ip, addresses, resource_type, port, options)
             except Exception as e:
@@ -431,6 +467,9 @@ def _main(cleanup: ExitStack):
         except CaptureError as exc:
             logger.error("TShark: %s", exc)
             sys.exit(1)
+        except LogicAnalyzerError as exc:
+            logger.error("Logic analyzer: %s", exc)
+            sys.exit(1)
         finally:
             try:
                 capture_stack.close()
@@ -439,6 +478,7 @@ def _main(cleanup: ExitStack):
                 sys.exit(1)
             finally:
                 options.pop("tshark", None)
+                options.pop("logic_analyzer", None)
                 logprefix.reset(token)
 
     verdict = "OK" if ok else ("INCOMPLETE" if incomplete and not failed else "FAILED")

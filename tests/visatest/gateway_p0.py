@@ -3,12 +3,16 @@
 import logging
 import struct
 import time
+from contextlib import AbstractContextManager, nullcontext
+from typing import Callable
+
+from gateway_logic_analyzer import LogicAnalyzer
 
 from gateway_rawrpc import (
     DEFAULT_TIMEOUT_MS, DOCMD_ATN_CONTROL, DOCMD_BUS_ADDRESS, DOCMD_BUS_STATUS, DOCMD_IFC_CONTROL,
     DOCMD_PASS_CONTROL, DOCMD_REN_CONTROL, DOCMD_SEND_COMMAND, READ_CHR, READ_COUNT, READ_END,
-    IncompleteCheck, Link, RpcError, Vxi11Core, Vxi11Error, bus_status, expect_docmd, expect_read,
-    fixture_id, send_interface_commands, write_all,
+    IncompleteTest, Link, RpcError, Vxi11Core, Vxi11Error, bus_status, expect_docmd, expect_read,
+    fixture_id, require_fixture, send_interface_commands, write_all,
 )
 
 MIN_INTERFACE_LINKS = 14
@@ -222,48 +226,52 @@ def _run_interface_link_tests(
     addresses: list[str],
     pass_control_address: int | None,
     logger: logging.Logger,
+    trace: Callable[[str], AbstractContextManager] = lambda _label: nullcontext(),
 ) -> None:
     _check_link_capacity(core, host, interface, logger)
     link = core.create_link(interface)
     try:
         lid = link.lid
-        _run_interface_io_checks(core, lid, addresses, bus_status(core, lid, 8), logger)
+        with trace("interface-link I/O"):
+            _run_interface_io_checks(core, lid, addresses, bus_status(core, lid, 8), logger)
 
         original_ren = bus_status(core, lid, 1)
-        payloads = (b"", b"\x3f", b"\x3f" * 128)
-        for payload in payloads:
-            result = expect_docmd(core, lid, DOCMD_SEND_COMMAND, payload, 1)
-            if result != payload:
-                raise AssertionError(f"Send Command echo mismatch: expected {payload!r}, got {result!r}")
+        with trace("Send Command and Bus Status"):
+            payloads = (b"", b"\x3f", b"\x3f" * 128)
+            for payload in payloads:
+                result = expect_docmd(core, lid, DOCMD_SEND_COMMAND, payload, 1)
+                if result != payload:
+                    raise AssertionError(f"Send Command echo mismatch: expected {payload!r}, got {result!r}")
 
-        for selector in range(1, 9):
-            value = bus_status(core, lid, selector)
-            if selector in (1, 2, 3, 4, 5, 6, 7) and value not in (0, 1):
-                raise AssertionError(f"Bus Status selector {selector} returned non-boolean value {value}")
-            if selector == 8 and value > 30:
-                raise AssertionError(f"Bus Address returned illegal address {value}")
-        # B.6.99: RPC/XDR stays big-endian, but the selector and result
-        # in the opaque data fields follow the client's declared byte order.
-        error, result = core.docmd(lid, DOCMD_BUS_STATUS, struct.pack("<H", 8), 2, network_order=False)
-        if error or result != struct.pack("<H", bus_status(core, lid, 8)):
-            raise AssertionError(f"Little-endian Bus Status returned {error}/{result!r}")
+            for selector in range(1, 9):
+                value = bus_status(core, lid, selector)
+                if selector in (1, 2, 3, 4, 5, 6, 7) and value not in (0, 1):
+                    raise AssertionError(f"Bus Status selector {selector} returned non-boolean value {value}")
+                if selector == 8 and value > 30:
+                    raise AssertionError(f"Bus Address returned illegal address {value}")
+            # B.6.99: RPC/XDR stays big-endian, but the selector and result
+            # in the opaque data fields follow the client's declared byte order.
+            error, result = core.docmd(lid, DOCMD_BUS_STATUS, struct.pack("<H", 8), 2, network_order=False)
+            if error or result != struct.pack("<H", bus_status(core, lid, 8)):
+                raise AssertionError(f"Little-endian Bus Status returned {error}/{result!r}")
         logger.info("PASS: Send Command lengths/echo and all Bus Status selectors")
 
-        for command in (DOCMD_ATN_CONTROL, DOCMD_REN_CONTROL):
-            restore_value = original_ren if command == DOCMD_REN_CONTROL else 0
-            try:
-                for value in (0, 1, 0x0100):
-                    data_in = struct.pack(">H", value)
-                    result = expect_docmd(core, lid, command, data_in, 2)
-                    if result != data_in:
-                        raise AssertionError(f"device_docmd({command:#x}) echo mismatch")
-                    if command == DOCMD_REN_CONTROL and bus_status(core, lid, 1) != int(bool(value)):
-                        raise AssertionError(f"REN Control set {value}, but REMOTE status did not follow")
-            finally:
-                data_in = struct.pack(">H", restore_value)
-                error, result = core.docmd(lid, command, data_in, 2)
-                if error or result != data_in:
-                    raise AssertionError(f"Could not restore device_docmd({command:#x}) state")
+        with trace("ATN and REN Control"):
+            for command in (DOCMD_ATN_CONTROL, DOCMD_REN_CONTROL):
+                restore_value = original_ren if command == DOCMD_REN_CONTROL else 0
+                try:
+                    for value in (0, 1, 0x0100):
+                        data_in = struct.pack(">H", value)
+                        result = expect_docmd(core, lid, command, data_in, 2)
+                        if result != data_in:
+                            raise AssertionError(f"device_docmd({command:#x}) echo mismatch")
+                        if command == DOCMD_REN_CONTROL and bus_status(core, lid, 1) != int(bool(value)):
+                            raise AssertionError(f"REN Control set {value}, but REMOTE status did not follow")
+                finally:
+                    data_in = struct.pack(">H", restore_value)
+                    error, result = core.docmd(lid, command, data_in, 2)
+                    if error or result != data_in:
+                        raise AssertionError(f"Could not restore device_docmd({command:#x}) state")
         logger.info("PASS: ATN Control and REN Control accept zero and nonzero values")
 
         _check_bus_address(core, lid)
@@ -281,35 +289,37 @@ def _run_interface_link_tests(
                 raise AssertionError(f"Invalid command {command:#x} length {len(data)}/datasize {size} returned {error}")
         logger.info("PASS: unsupported command and invalid parameter errors")
 
-        error, size = core.device_write(lid, b"", end=True)
-        if error or size != 0:
-            raise AssertionError(f"Empty device_write expected success/0 bytes, got error {error}, size {size}")
+        with trace("IFC Control"):
+            error, size = core.device_write(lid, b"", end=True)
+            if error or size != 0:
+                raise AssertionError(f"Empty device_write expected success/0 bytes, got error {error}, size {size}")
 
-        for data_size in (0, 4):
-            error, data_out = core.docmd(lid, DOCMD_IFC_CONTROL, b"", data_size)
-            if error or data_out:
-                raise AssertionError(
-                    f"IFC Control with datasize={data_size} expected empty success, got error {error}, "
-                    f"data {data_out!r}"
-                )
-            # IFC returns control to the system controller and removes addressing.
-            if tuple(bus_status(core, lid, s) for s in (4, 5, 6, 7)) != (1, 1, 0, 0):
-                raise AssertionError("After IFC, expected system controller/CIC and neither talker nor listener")
+            for data_size in (0, 4):
+                error, data_out = core.docmd(lid, DOCMD_IFC_CONTROL, b"", data_size)
+                if error or data_out:
+                    raise AssertionError(
+                        f"IFC Control with datasize={data_size} expected empty success, got error {error}, "
+                        f"data {data_out!r}"
+                    )
+                # IFC returns control to the system controller and removes addressing.
+                if tuple(bus_status(core, lid, s) for s in (4, 5, 6, 7)) != (1, 1, 0, 0):
+                    raise AssertionError("After IFC, expected system controller/CIC and neither talker nor listener")
         logger.info("PASS: IFC Control completed with empty response")
 
         if pass_control_address is None:
-            raise IncompleteCheck(
-                "Pass Control not tested: provide --gateway-pass-control-address for an independently "
-                "controlled bus with a peer controller at that address"
+            raise IncompleteTest(
+                "Pass Control not tested; add --gateway-pass-control-address for a separate, independently "
+                "controlled peer controller on this bus"
             )
         if pass_control_address == bus_status(core, lid, 8):
-            raise IncompleteCheck("Pass Control peer address must differ from the gateway's bus address")
-        data_in = struct.pack(">I", pass_control_address)
-        result = expect_docmd(core, lid, DOCMD_PASS_CONTROL, data_in, 4)
-        if result != data_in:
-            raise AssertionError("Pass Control response did not echo the peer address")
-        if bus_status(core, lid, 5) != 0:
-            raise AssertionError("Gateway still reports controller-in-charge after Pass Control")
+            raise IncompleteTest("Pass Control peer address must differ from the gateway's bus address")
+        with trace("Pass Control"):
+            data_in = struct.pack(">I", pass_control_address)
+            result = expect_docmd(core, lid, DOCMD_PASS_CONTROL, data_in, 4)
+            if result != data_in:
+                raise AssertionError("Pass Control response did not echo the peer address")
+            if bus_status(core, lid, 5) != 0:
+                raise AssertionError("Gateway still reports controller-in-charge after Pass Control")
         logger.info(
             "PASS: Pass Control returned the requested echo; verify TCT and handoff on a GPIB trace"
         )
@@ -324,7 +334,8 @@ def _check_write_limits(core: Vxi11Core, link: Link) -> None:
     if limit < 1024:
         raise AssertionError(f"Device link {link.lid} advertised maxRecvSize {limit} below 1024")
     if limit + 1 > 1024 * 1024:
-        raise IncompleteCheck(f"maxRecvSize + 1 is {limit + 1} bytes; the safe over-limit probe is capped at 1 MiB")
+        raise IncompleteTest(f"maxRecvSize + 1 is {limit + 1} bytes, above the 1 MiB safety cap; use a "
+                              "gateway/link advertising maxRecvSize below 1 MiB")
     payload = (bytes(range(256)) * ((limit + 255) // 256))[:limit]
     write_all(core, link.lid, b"RAW? ", end=False)
     # B.6.13/B.6.16: neither the empty nor the rejected write may put
@@ -356,60 +367,65 @@ def _check_read_reasons(core: Vxi11Core, lid: int, logger: logging.Logger) -> No
         logger.info(f"Full-response-buffer termination not observed with a {len(expected):d}-byte stream")
 
 
-def _run_device_link_io_checks(core: Vxi11Core, interface: str, addresses: list[str], logger: logging.Logger) -> None:
+def _run_device_link_io_checks(
+    core: Vxi11Core, interface: str, addresses: list[str], logger: logging.Logger,
+    trace: Callable[[str], AbstractContextManager] = lambda _label: nullcontext(),
+) -> None:
     for address in addresses:
-        device = f"{interface},{address}"
-        link = core.create_link(device)
-        link_id = link.lid
-        try:
-            error, _ = core.docmd(link.lid, DOCMD_SEND_COMMAND, b"", 1)
-            if error != 8:
-                raise AssertionError(f"device_docmd on device link {device} should return 8, got {error}")
+        with trace(f"device link {interface},{address}"):
+            device = f"{interface},{address}"
+            link = core.create_link(device)
+            link_id = link.lid
+            try:
+                require_fixture(core, link.lid, address)
+                error, _ = core.docmd(link.lid, DOCMD_SEND_COMMAND, b"", 1)
+                if error != 8:
+                    raise AssertionError(f"device_docmd on device link {device} should return 8, got {error}")
 
-            error, reason, data = core.device_read(link.lid, 0)
-            if error or data or reason != 1:
+                error, reason, data = core.device_read(link.lid, 0)
+                if error or data or reason != 1:
+                    raise AssertionError(
+                        f"device_read(0) expected success/REQCNT/empty, got error {error}, reason {reason:#x}, {data!r}"
+                    )
+
+                error, size = core.device_write(link.lid, b"EOS\n", end=True)
+                if error or size != 4:
+                    raise AssertionError(f"EOS setup write expected 4 bytes, got error {error}, size {size}")
+
+                command = b"*IDN?\n"
+                error, size = core.device_write(link.lid, command[:-1], end=False)
+                if error or size != len(command) - 1:
+                    raise AssertionError(
+                        f"First partial device_write expected {len(command) - 1} bytes, got error {error}, size {size}"
+                    )
+                error, size = core.device_write(link.lid, command[-1:], end=True)
+                if error or size != 1:
+                    raise AssertionError(f"Final device_write expected 1 byte, got error {error}, size {size}")
+
+                # B.6.8/B.6.11: opening and closing an interface link must leave
+                # the fixture's queued reply intact, including its own address.
+                temporary = core.create_link(interface)
+                error = core.destroy_link(temporary.lid)
+                if error:
+                    raise Vxi11Error("destroy_link", error)
+                identity = fixture_id(address)
+                expect_read(core, link.lid, 1, identity[:1], READ_COUNT)
+                expect_read(core, link.lid, 256, identity[1:], READ_END)
+                _check_write_limits(core, link)
+                _check_read_reasons(core, link.lid, logger)
+                logger.info(f"PASS: device link {device} routes I/O, split writes, END, and binary payloads")
+            finally:
+                error = core.destroy_link(link.lid)
+                if error:
+                    raise Vxi11Error("destroy_link", error)
+            error, size = core.device_write(link_id, b"", end=True)
+            if error != 4 or size != 0:
                 raise AssertionError(
-                    f"device_read(0) expected success/REQCNT/empty, got error {error}, reason {reason:#x}, {data!r}"
+                    f"device_write on destroyed link {link_id} should return error 4/0 bytes, got {error}/{size}"
                 )
-
-            error, size = core.device_write(link.lid, b"EOS\n", end=True)
-            if error or size != 4:
-                raise AssertionError(f"EOS setup write expected 4 bytes, got error {error}, size {size}")
-
-            command = b"*IDN?\n"
-            error, size = core.device_write(link.lid, command[:-1], end=False)
-            if error or size != len(command) - 1:
-                raise AssertionError(
-                    f"First partial device_write expected {len(command) - 1} bytes, got error {error}, size {size}"
-                )
-            error, size = core.device_write(link.lid, command[-1:], end=True)
-            if error or size != 1:
-                raise AssertionError(f"Final device_write expected 1 byte, got error {error}, size {size}")
-
-            # B.6.8/B.6.11: opening and closing an interface link must leave
-            # the fixture's queued reply intact, including its own address.
-            temporary = core.create_link(interface)
-            error = core.destroy_link(temporary.lid)
-            if error:
-                raise Vxi11Error("destroy_link", error)
-            identity = fixture_id(address)
-            expect_read(core, link.lid, 1, identity[:1], READ_COUNT)
-            expect_read(core, link.lid, 256, identity[1:], READ_END)
-            _check_write_limits(core, link)
-            _check_read_reasons(core, link.lid, logger)
-            logger.info(f"PASS: device link {device} routes I/O, split writes, END, and binary payloads")
-        finally:
-            error = core.destroy_link(link.lid)
-            if error:
-                raise Vxi11Error("destroy_link", error)
-        error, size = core.device_write(link_id, b"", end=True)
-        if error != 4 or size != 0:
-            raise AssertionError(
-                f"device_write on destroyed link {link_id} should return error 4/0 bytes, got {error}/{size}"
-            )
-        error, _ = core.docmd(link_id, DOCMD_SEND_COMMAND, b"", 1)
-        if error != 4:
-            raise AssertionError(f"device_docmd on destroyed link {link_id} should return error 4, got {error}")
+            error, _ = core.docmd(link_id, DOCMD_SEND_COMMAND, b"", 1)
+            if error != 4:
+                raise AssertionError(f"device_docmd on destroyed link {link_id} should return error 4, got {error}")
 
     for invalid_resource in (f"{interface},31", f"{interface},0,31"):
         try:
@@ -443,27 +459,35 @@ def _check_interface_names(core: Vxi11Core, interface: str) -> None:
 
 
 def run_gateway_rawrpc(
-    host: str, interface: str, addresses: list[str], pass_control_address: int | None
+    host: str, interface: str, addresses: list[str], pass_control_address: int | None,
+    logic: LogicAnalyzer | None = None,
 ) -> bool:
     logger = logging.getLogger("gateway_rawrpc")
     core = None
+
+    def trace(label: str) -> AbstractContextManager:
+        if logic is None:
+            return nullcontext()
+        return logic.window(label)
+
     try:
         if not addresses:
             raise ValueError("At least one device address is required by --addresses")
         if pass_control_address is not None:
             fixture_addresses = {int(address.split(",")[0]) for address in addresses}
             if pass_control_address in fixture_addresses:
-                raise IncompleteCheck(
+                raise IncompleteTest(
                     "Pass Control address overlaps a test-device address; choose a separate controller address"
                 )
         core = Vxi11Core(host, DEFAULT_TIMEOUT_MS / 1000)
         logger.info(f"Connected to VXI-11 core RPC service on {host}")
         _check_interface_names(core, interface)
-        _run_device_link_io_checks(core, interface, addresses, logger)
-        _run_interface_link_tests(core, host, interface, addresses, pass_control_address, logger)
-    except IncompleteCheck as exc:
-        logger.error(f"INCOMPLETE: VXI-11.2 gateway P0 checks: {exc}")
-        return False
+        start = len(logic.windows) if logic is not None else 0
+        _run_device_link_io_checks(core, interface, addresses, logger, trace)
+        _run_interface_link_tests(core, host, interface, addresses, pass_control_address, logger, trace)
+        if logic is not None:
+            for window in logic.windows[start:]:
+                logic.require(window)
     except (AssertionError, OSError, RpcError, ValueError, Vxi11Error, struct.error) as exc:
         logger.error(f"FAIL: VXI-11.2 gateway P0 checks: {exc}")
         return False

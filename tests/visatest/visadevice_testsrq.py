@@ -8,6 +8,7 @@ import pyvisa.constants
 import logging
 
 import visadevice_base
+from visatest_outcomes import IncompleteTest
 
 # Choose one of the 2
 # EVENT_MECH = pyvisa.constants.EventMechanism.queue
@@ -57,26 +58,35 @@ class visadevice_testsrq(visadevice_base.visadevice_base):
         self.succeeded = 0
         self.failed = 0
         self.skipped = 0
+        self.incomplete = 0
         ok = True
         # self.logger.info(f"Start")  # no need to log, the individual tests will log their own start and end
-        if (test == 0):
-            if not self._test_individual_srqs(early_enable=True, nr_runs=1, test=test):
-                ok = False
-        if (test == 1):
-            if not self._test_individual_srqs(early_enable=False, nr_runs=1, test=test):
-                ok = False
-        if (test == 2):
-            if not self._test_individual_srqs(early_enable=True, nr_runs=10, test=test):
-                ok = False
-        if (test == 3):
-            if not self._test_one_emitting_srq(test=test):
-                ok = False
-        if (test == 4):
-            if not self._test_multiple_emitting_srq(test=test):
-                ok = False
+        try:
+            if (test == 0):
+                if not self._test_individual_srqs(early_enable=True, nr_runs=1, test=test):
+                    ok = False
+            if (test == 1):
+                if not self._test_individual_srqs(early_enable=False, nr_runs=1, test=test):
+                    ok = False
+            if (test == 2):
+                if not self._test_individual_srqs(early_enable=True, nr_runs=10, test=test):
+                    ok = False
+            if (test == 3):
+                if not self._test_one_emitting_srq(test=test):
+                    ok = False
+            if (test == 4):
+                if not self._test_multiple_emitting_srq(test=test):
+                    ok = False
+        except IncompleteTest as exc:
+            self.logger.warning(f"INCOMPLETE: {exc}")
+            self.skipped = 0
+            self.incomplete = 1
+            ok = False
         
         if (self.failed == 0):
-            if self.skipped == 0:
+            if self.incomplete:
+                self.logger.warning("INCOMPLETE")
+            elif self.skipped == 0:
                 self.logger.info(f"OK")
             else:
                 if self.succeeded == 0:
@@ -85,7 +95,7 @@ class visadevice_testsrq(visadevice_base.visadevice_base):
                     self.logger.info(f"OK, but {self.skipped} instruments were skipped")
         else:
             self.logger.error(f"FAILED")
-        return ok
+        return ok and self.incomplete == 0
     
     def test_instrument(self, inst_nr: int, context: dict, test: int) -> bool:
         return False  # Not used, we override run() instead
@@ -391,10 +401,13 @@ class visadevice_testsrq(visadevice_base.visadevice_base):
         test_instrument = 1  # first one, the list is 1 based, not 0 based
         # This counts as 1 test, so the skipped/failed/succeeded counters are set to 1, not incremented for each instrument
         
-        if (len(self._inst_contexts) < 2):
-            self.logger.warning(f"Skipping: Only one instrument on the test, cannot test multiple listeners")
+        if self.resource_type == "socket":
+            self.logger.info("Skipping: SRQ is not supported on socket instruments")
             self.skipped = 1
             return True
+
+        if len({int(context["address"].split(",")[0]) for context in self._inst_contexts.values()}) < 2:
+            raise IncompleteTest("add a second distinct SRQ-capable instrument with -a to test multiple listeners")
         
         retvalue = True
         
@@ -432,7 +445,7 @@ class visadevice_testsrq(visadevice_base.visadevice_base):
         
         # any skipped: the test cannot continue
         if self.skipped:
-            self.logger.warning(f"Skipping the entire test because one or more instruments were skipped")
+            self.logger.warning("The test cannot continue because one or more instruments are not SRQ-capable")
                 
         # only 1 emitting instrument, the others are just listening
         if self.failed == 0 and self.skipped == 0:
@@ -466,6 +479,11 @@ class visadevice_testsrq(visadevice_base.visadevice_base):
 
         for inst_nr, context in self._inst_contexts.items():
             self.close_instrument(inst_nr)
+
+        if self.skipped and self.resource_type != "socket" and self.failed == 0:
+            raise IncompleteTest(
+                "ensure at least two configured instruments are SRQ-capable; add or replace peers with -a"
+            )
             
         if self.failed == 0 and self.skipped == 0:
             self.succeeded = 1
@@ -478,10 +496,13 @@ class visadevice_testsrq(visadevice_base.visadevice_base):
         test_instrument = 1  # first one, the list is 1 based, not 0 based
         # This counts as 1 test, so the skipped/failed/succeeded counters are set to 1, not incremented for each instrument
                 
-        if (len(self._inst_contexts) < 2):
-            self.logger.warning(f"Skipping: Only one instrument on the test, cannot test multiple emitters")
+        if self.resource_type == "socket":
+            self.logger.info("Skipping: SRQ is not supported on socket instruments")
             self.skipped = 1
             return True
+
+        if len({int(context["address"].split(",")[0]) for context in self._inst_contexts.values()}) < 2:
+            raise IncompleteTest("add a second distinct SRQ-capable instrument with -a to test multiple emitters")
                 
         retvalue = True
         global_testname = f"for {len(self._inst_contexts)} instruments"
@@ -519,7 +540,7 @@ class visadevice_testsrq(visadevice_base.visadevice_base):
                 
         # any skipped: the test cannot continue
         if self.skipped:
-            self.logger.warning(f"Skipping the entire test because one or more instruments were skipped")
+            self.logger.warning("The test cannot continue because one or more instruments are not SRQ-capable")
                 
         # All emit
         if self.failed == 0 and self.skipped == 0:
@@ -548,6 +569,11 @@ class visadevice_testsrq(visadevice_base.visadevice_base):
 
         for inst_nr, context in self._inst_contexts.items():
             self.close_instrument(inst_nr)
+
+        if self.skipped and self.resource_type != "socket" and self.failed == 0:
+            raise IncompleteTest(
+                "ensure at least two configured instruments are SRQ-capable; add or replace peers with -a"
+            )
             
         if self.failed == 0 and self.skipped == 0:
             self.succeeded = 1

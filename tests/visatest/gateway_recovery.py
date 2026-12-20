@@ -11,7 +11,7 @@ from gateway_tshark import Trace, flow
 from gateway_locking import LOCK_AWARE, _lock_request, _lock_response, _not_early, cleared_peer, partial_read_timeout
 from gateway_p1_common import P1Bench, require_error
 from gateway_rawrpc import (
-    DOCMD_BUS_STATUS, DOCMD_SEND_COMMAND, VXI11_ASYNC_PROGRAM, VXI11_CORE_PROGRAM, IncompleteCheck, RpcAcceptError, RpcClient,
+    DOCMD_BUS_STATUS, DOCMD_SEND_COMMAND, VXI11_ASYNC_PROGRAM, VXI11_CORE_PROGRAM, IncompleteTest, RpcAcceptError, RpcClient,
     Vxi11Core, XdrReader, XdrWriter, bus_status, expect_read, fixture_id, send_interface_commands, write_all,
     decode_error,
 )
@@ -123,16 +123,17 @@ def _abort_operation(p: P1Bench, writing: bool) -> None:
                 raise AssertionError(f"Invalid partial transfer response: {count} bytes")
             if error == 15:
                 _not_early(start, 2200, "transfer before abort")
-                raise IncompleteCheck("Transfer timed out before cancellation could be observed")
+                raise IncompleteTest("transfer timed out before abort; keep it active and issue abort before its "
+                                      "RPC timeout")
             if error == 0:
                 if count != total:
                     raise AssertionError(f"Completed transfer reported only {count}/{total} bytes")
-                raise IncompleteCheck("Transfer finished before cancellation could be observed")
+                raise IncompleteTest("transfer finished before abort; use a peer gated mid-transfer")
             if ready and error == 23:
                 raise AssertionError("Transfer was cancelled before a same-link abort was issued")
             require_error(error, 23, "original transfer")
             if not 0 < count < total:
-                raise IncompleteCheck("No mid-transfer abort observed; a byte-boundary gate is needed")
+                raise IncompleteTest("no partial transfer remained at abort; gate the peer at a byte boundary")
             kind = "write" if writing else "read"
             p.partial(f"partial-abort-{kind}", count)
 
@@ -190,7 +191,8 @@ def assess_recovery_capture(p: P1Bench, trace: Trace) -> None:
     capture = p.tshark
     assert capture is not None
     for key, check in (("abort-reply-order", trace.abort_order), ("disconnect-channels", trace.disconnect_channels)):
-        p.case(f"Ch.7 evidence: {key}", lambda: p.evidence(key, _WIRE_CHECKS[key], measured=lambda: check(capture)))
+        p.case(f"Ch.7 evidence: {key}", lambda: p.evidence(key, _WIRE_CHECKS[key], measured=lambda: check(capture)),
+               bus=False)
 
 
 def run_recovery(p: P1Bench) -> None:
@@ -210,4 +212,4 @@ def run_recovery(p: P1Bench) -> None:
         ("device-io-errors", "With a controllable peer, verify per-operation I/O error 17, independently of timeout"),
     ):
         if p.tshark is None or key not in _WIRE_CHECKS:
-            p.case(f"Ch.7 evidence: {key}", lambda key=key, check=check: p.evidence(key, check))
+            p.case(f"Ch.7 evidence: {key}", lambda key=key, check=check: p.evidence(key, check), bus=False)

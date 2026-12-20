@@ -17,7 +17,9 @@ from gateway_p0 import (
     _check_read_reasons,
     _check_write_limits,
     _run_interface_io_checks,
+    run_gateway_rawrpc,
 )
+from gateway_p1_common import P1Bench
 from gateway_rawrpc import (
     DOCMD_BUS_STATUS,
     RPC_CALL,
@@ -28,6 +30,7 @@ from gateway_rawrpc import (
     VXI11_DEVICE_READ,
     VXI11_DEVICE_WRITE,
     VXI11_DOCMD,
+    IncompleteTest,
     Link,
     RpcClient,
     RpcError,
@@ -58,8 +61,38 @@ class GatewayP0TesterTests(unittest.TestCase):
         with patch("sys.argv", argv), self.assertLogs(level="INFO") as logs:
             main()
 
-        run_checks.assert_called_once_with("192.0.2.10", "gpib0", ["5"], None)
+        run_checks.assert_called_once_with("192.0.2.10", "gpib0", ["5"], None, None)
         self.assertIn("0 tests skipped, 1 tests succeeded, 0 tests failed", logs.output[-1])
+
+    def test_p0_incomplete_condition_propagates_as_incomplete(self):
+        with self.assertRaisesRegex(IncompleteTest, "address overlaps"):
+            run_gateway_rawrpc("192.0.2.10", "gpib0", ["5"], 5)
+
+    def test_missing_gateway_fixture_is_incomplete(self):
+        from gateway_rawrpc import require_fixture
+
+        class Core:
+            def device_write(self, _lid, data, **_kwargs):
+                return 0, len(data)
+
+            def device_read(self, _lid, _count, **_kwargs):
+                return 15, 0, b""
+
+        with self.assertRaisesRegex(IncompleteTest, "no ieee488_device firmware fixture responded"):
+            require_fixture(Core(), 1, "5")
+
+    def test_wrong_gateway_fixture_identity_is_incomplete(self):
+        from gateway_rawrpc import require_fixture
+
+        class Core:
+            def device_write(self, _lid, data, **_kwargs):
+                return 0, len(data)
+
+            def device_read(self, _lid, _count, **_kwargs):
+                return 0, READ_END, b"Other,Instrument,Model,1.0\r\n"
+
+        with self.assertRaisesRegex(IncompleteTest, "expected ieee488_device firmware fixture identity"):
+            require_fixture(Core(), 1, "5")
 
     @patch("visadevice_gateway_rawrpc.run_gateway_rawrpc", return_value=False)
     def test_numbered_gateway_failure_is_reported_in_summary_and_exit_status(self, run_checks):
@@ -70,9 +103,32 @@ class GatewayP0TesterTests(unittest.TestCase):
         with patch("sys.argv", argv), self.assertLogs(level="INFO") as logs, self.assertRaises(SystemExit) as exc:
             main()
 
-        run_checks.assert_called_once_with("192.0.2.10", "gpib1", ["5", "6,1"], 21)
+        run_checks.assert_called_once_with("192.0.2.10", "gpib1", ["5", "6,1"], 21, None)
         self.assertEqual(exc.exception.code, 1)
         self.assertIn("0 tests skipped, 0 tests succeeded, 1 tests failed", logs.output[-1])
+
+    @patch(
+        "visadevice_gateway_rawrpc.run_gateway_rawrpc",
+        side_effect=IncompleteTest("add a second fixture"),
+    )
+    def test_numbered_gateway_incomplete_is_not_counted_as_failure(self, run_checks):
+        argv = ["visatest", "192.0.2.10", "--type", "gateway", "-a", "5", "-T", "27", "--gateway-isolated-bus"]
+        with patch("sys.argv", argv), self.assertLogs(level="INFO") as logs, self.assertRaises(SystemExit) as exc:
+            main()
+
+        self.assertEqual(exc.exception.code, 1)
+        self.assertIn("0 tests skipped, 0 tests succeeded, 0 tests failed, 1 tests incomplete", logs.output[-1])
+
+
+class GatewayEvidenceTests(unittest.TestCase):
+    def test_partial_incomplete_message_gives_manifest_and_count_requirements(self):
+        bench = P1Bench(None, "192.0.2.10", "gpib0", ["5"], None, {})
+        with self.assertRaisesRegex(
+            IncompleteTest,
+            r"partial-timeout-write: count accepted GPIB bytes and set accepted_bytes=8.*"
+            r"--gateway-evidence entry with a nonempty capture, observation and verdict=pass",
+        ):
+            bench.partial("partial-timeout-write", 8)
 
 
 class GatewayProbeTests(unittest.TestCase):

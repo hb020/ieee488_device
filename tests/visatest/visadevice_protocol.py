@@ -4,7 +4,9 @@ from pyvisa.constants import ATNLineOperation, LineState, RENLineOperation, Reso
 from pyvisa.errors import VisaIOError
 from pyvisa.resources import GPIBInterface, SerialInstrument
 
+from gateway_rawrpc import fixture_id
 from visadevice_base import visadevice_base
+from visatest_outcomes import IncompleteTest
 
 
 LLO, SPE, SPD, UNL, UNT = 0x11, 0x18, 0x19, 0x3F, 0x5F
@@ -105,7 +107,26 @@ def check_extended_talker(bus: GPIBInterface, listener: bytes, talker: bytes) ->
     bus.control_atn(ATNLineOperation.deassert_handshake)
     reply = bus.read_raw()
     if not reply.startswith(b"Bateau,ieee488_device,"):
-        raise ValueError(f"Expected a queued *IDN? reply after matching addressing, got {reply!r}")
+        raise IncompleteTest(f"expected an ieee488_device firmware fixture at this address, got {reply!r}")
+
+
+def require_fixture(bus: GPIBInterface, listener: bytes, address: str) -> None:
+    try:
+        write_device(bus, listener, b"*IDN?\n")
+        identity = bus.read_raw()
+    except VisaIOError as exc:
+        if exc.error_code == StatusCode.error_timeout:
+            raise IncompleteTest(
+                f"{address}: no ieee488_device firmware fixture responded; connect one at this address"
+            ) from exc
+        raise
+
+    expected = fixture_id(address)
+    if identity.strip() != expected.strip():
+        raise IncompleteTest(
+            f"{address}: expected ieee488_device firmware fixture identity {expected.strip()!r}, "
+            f"got {identity.strip()!r}"
+        )
 
 
 class visadevice_protocol(visadevice_base):
@@ -118,20 +139,20 @@ class visadevice_protocol(visadevice_base):
         interface = self.options.get("protocol_gpib")
         console_name = self.options.get("protocol_console")
         self.skipped = self.succeeded = self.failed = 0
+        self.incomplete = 0
         for address in self.inst_addresses:
             parts = [int(part) for part in address.split(",")]
-            if not interface or (test == 0 and not console_name) or (test == 2 and len(parts) != 2):
-                reason = "requires --protocol-gpib" if not interface else (
-                    "requires --protocol-console" if test == 0 else "requires a secondary address"
-                )
-                self.logger.info(f"{name} ({address}): skipped ({reason})")
-                self.skipped += 1
-                continue
-
-            secondary = bytes([SAD + parts[1]]) if len(parts) == 2 else b""
-            listener = bytes([LAD + parts[0]]) + secondary
-            talker = bytes([TAD + parts[0]]) + secondary
             try:
+                if not interface:
+                    raise IncompleteTest("select a dedicated GPIB interface with --protocol-gpib")
+                if test == 0 and not console_name:
+                    raise IncompleteTest("select the fixture's verbose serial console with --protocol-console")
+                if test == 2 and len(parts) != 2:
+                    raise IncompleteTest("configure a secondary address with -a primary,secondary")
+
+                secondary = bytes([SAD + parts[1]]) if len(parts) == 2 else b""
+                listener = bytes([LAD + parts[0]]) + secondary
+                talker = bytes([TAD + parts[0]]) + secondary
                 with self.rm.open_resource(interface) as bus:
                     if not isinstance(bus, GPIBInterface):
                         raise ValueError("--protocol-gpib must name a GPIB INTFC resource")
@@ -141,6 +162,7 @@ class visadevice_protocol(visadevice_base):
                     bus.send_ifc()
                     try:
                         bus.control_ren(RENLineOperation.deassert)
+                        require_fixture(bus, listener, address)
                         if test == 0:
                             with self.rm.open_resource(console_name) as console:
                                 if not isinstance(console, SerialInstrument):
@@ -153,10 +175,13 @@ class visadevice_protocol(visadevice_base):
                     finally:
                         bus.control_ren(RENLineOperation.deassert)
                         bus.send_ifc()
+            except IncompleteTest as exc:
+                self.logger.warning(f"{name} ({address}): INCOMPLETE: {exc}")
+                self.incomplete += 1
             except (ValueError, VisaIOError) as exc:
                 self.logger.error(f"{name} ({address}): FAILED: {exc}")
                 self.failed += 1
             else:
                 self.logger.info(f"{name} ({address}): OK")
                 self.succeeded += 1
-        return self.failed == 0
+        return self.failed == 0 and self.incomplete == 0

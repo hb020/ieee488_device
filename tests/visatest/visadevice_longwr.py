@@ -2,11 +2,14 @@ import logging
 
 import visadevice_base
 from visadevice_helpers import ieee488_device_longwr_query
+from visatest_outcomes import IncompleteTest
 
 logger = logging.getLogger(__name__)
 
 
 class visadevice_longwr(visadevice_base.visadevice_base):
+    required_instrument_fixture = "ieee488_device firmware"
+
 #region overrides
     ###############################################################################################
     @classmethod
@@ -44,8 +47,7 @@ class visadevice_longwr(visadevice_base.visadevice_base):
             check_len = datalen
 
         if check_function is None:
-            # self.logger.warning(f"instrument nr {inst_nr}: idn \"{idn}\" is not supported for long write test")
-            return {}
+            raise IncompleteTest(f"long write requires an {self.required_instrument_fixture} fixture at this address")
         
         ret.update({"cmds_init": cmds_init, "cmd_write": cmd_write, "check_function": check_function, "check_len": check_len, "expected_reply": expected_reply})
         return ret

@@ -17,7 +17,7 @@ from ipaddress import IPv4Address
 from pathlib import Path
 from types import TracebackType
 
-from gateway_rawrpc import IncompleteCheck, RpcClient
+from gateway_rawrpc import IncompleteTest, RpcClient
 
 
 class CaptureError(Exception):
@@ -178,7 +178,9 @@ class Packet:
 
 def _one(frames: list[Packet], what: str) -> Packet:
     if len(frames) != 1:
-        raise IncompleteCheck(f"expected exactly one {what}, found {len(frames)}")
+        raise IncompleteTest(
+            f"expected exactly one {what}, found {len(frames)}; capture the full, unambiguous RPC exchange"
+        )
     return frames[0]
 
 
@@ -203,7 +205,8 @@ class Trace:
         packets = [p for p in self.frames if (p.src, p.dst) in ((local, peer), (peer, local))]
         if (len({p.stream for p in packets}) != 1 or not any(p.flags & 2 for p in packets)
                 or any(p.uncertain for p in packets)):
-            raise IncompleteCheck(f"missing, reused, or ambiguous TCP connection {endpoints}")
+            raise IncompleteTest(f"missing, reused, or ambiguous TCP connection {endpoints}; capture one complete, "
+                                  "non-reused flow including its SYN on the client/gateway path")
         return packets
 
     def _rpc(self, endpoints: Flow, xid: int, proc: int) -> tuple[Packet, Packet]:
@@ -215,11 +218,11 @@ class Trace:
 
     def check_calls(self, capture: Capture):
         if not capture.calls:
-            raise IncompleteCheck("no measured operations reached")
+            raise IncompleteTest("no measured RPC calls were captured; start TShark before the test operations")
         for key, (endpoints, xid, proc, lid, error) in capture.calls.items():
             call, reply = self._rpc(endpoints, xid, proc)
             if not call.lid or not reply.error:
-                raise IncompleteCheck(f"{key}: undecoded link or error in frames {call.number}/{reply.number}")
+                raise IncompleteTest(f"{key}: undecoded link or error in frames {call.number}/{reply.number}")
             if (call.lid, reply.error) != (str(lid), str(error)):
                 raise AssertionError(f"{key}: frames {call.number}/{reply.number}: link={call.lid} error={reply.error}, "
                                      f"expected link={lid} error={error}")
@@ -228,16 +231,16 @@ class Trace:
 
     def check_overlap(self, capture: Capture):
         if len(capture.overlap) != 2:
-            raise IncompleteCheck("two concurrent reads were not staged")
+            raise IncompleteTest("stage two same-target reads concurrently on independent core connections")
         pairs = [self._rpc(conn, xid, 12) for conn, xid in capture.overlap]
         if max(call.timestamp for call, _ in pairs) >= min(reply.timestamp for _, reply in pairs):
-            raise IncompleteCheck("capture does not establish overlapping same-target reads")
+            raise IncompleteTest("capture shows no read overlap; capture both calls before either reply")
         logging.getLogger(__name__).info("same-target-order LAN: overlapping read calls/replies in frames %s",
                                          [(call.number, reply.number) for call, reply in pairs])
 
     def abort_order(self, capture: Capture):
         if not capture.gateway_side:
-            raise IncompleteCheck("gateway transmit order requires --tshark-gateway-side at a gateway-side tap")
+            raise IncompleteTest("gateway transmit order requires --tshark-gateway-side at a gateway-side tap")
         missing: list[str] = []
         for kind, proc in (("read", "12"), ("write", "11")):
             if kind not in capture.aborts:
@@ -248,53 +251,53 @@ class Trace:
                 async_frames = self._connection(abort)
                 call, reply = self._rpc(core, xid, int(proc))
                 if call.lid != str(lid) or reply.error != "23":
-                    raise IncompleteCheck(f"no matching error-23 {kind} transfer")
+                    raise IncompleteTest(f"no matching error-23 {kind} transfer")
                 cancel = _one([p for p in async_frames if p.src == abort[0] and p.program == "395184" and
                                p.procedure == "1" and p.message == "0" and p.lid == str(lid)], "same-link abort call")
                 ack = _one([p for p in async_frames if p.src == abort[1] and p.xid == cancel.xid and
                             p.message == "1" and p.error == "0"], "successful abort reply")
                 if (not call.number < cancel.number < min(ack.number, reply.number) or ack.segmented or
                         reply.segmented or ack.timestamp == reply.timestamp):
-                    raise IncompleteCheck(f"ambiguous {kind} abort reply timing")
+                    raise IncompleteTest(f"ambiguous {kind} abort reply timing")
                 if (ack.timestamp < reply.timestamp) != (ack.number < reply.number):
-                    raise IncompleteCheck(f"inconsistent frame/timestamp order for {kind} replies")
+                    raise IncompleteTest(f"inconsistent frame/timestamp order for {kind} replies")
                 if ack.timestamp > reply.timestamp:
                     raise AssertionError(f"{kind}: transfer error 23 (frame {reply.number}) preceded abort reply "
                                          f"(frame {ack.number})")
                 logging.getLogger(__name__).info("%s: abort reply frame %d before error 23 frame %d",
                                                  kind, ack.number, reply.number)
-            except IncompleteCheck as exc:
+            except IncompleteTest as exc:
                 missing.append(str(exc))
         if missing:
-            raise IncompleteCheck("; ".join(missing))
+            raise IncompleteTest("; ".join(missing))
 
     def disconnect_channels(self, capture: Capture):
         incomplete: list[str] = []
         for reset in (False, True):
             try:
                 self._disconnect(capture, reset)
-            except IncompleteCheck as exc:
+            except IncompleteTest as exc:
                 incomplete.append(str(exc))
         if incomplete:
-            raise IncompleteCheck("; ".join(incomplete))
+            raise IncompleteTest("; ".join(incomplete))
 
     def _disconnect(self, capture: Capture, reset: bool):
         mode = "reset" if reset else "orderly close"
         if reset not in capture.disconnects:
-            raise IncompleteCheck(f"no {mode} scenario in this run")
+            raise IncompleteTest(f"no {mode} scenario was captured; run both orderly-close and reset cases")
         core, abort, callback = capture.disconnects[reset]
         closed = next((p for p in self._connection(core) if p.src == core[0] and p.flags & (4 if reset else 1)), None)
         if closed is None:
-            raise IncompleteCheck(f"no client {mode} on the departing core")
+            raise IncompleteTest(f"client {mode} was not captured on the departing core; capture the client's FIN/RST")
         for name, channel in (("abort", abort), ("interrupt", callback)):
             end = next((p for p in self._connection(channel) if p.flags & 5), None)
             if end is None:
-                raise IncompleteCheck(f"no teardown captured for {name} channel after {mode}")
+                raise IncompleteTest(f"no teardown captured for the {name} channel after {mode}; include its TCP flow")
             if end.src != channel[1] or end.number < closed.number:
                 raise AssertionError(f"{mode}: no gateway-initiated {name} teardown following core frame "
                                      f"{closed.number}; first FIN/RST on {name} was frame {end.number} from {end.src}")
         if reset not in capture.probes:
-            raise IncompleteCheck(f"no fresh SRQ stimulus after {mode}")
+            raise IncompleteTest(f"no fresh SRQ stimulus was captured after {mode}; trigger a new fixture SRQ")
         fresh = capture.probes[reset]
         notice = _one([p for p in self._connection(fresh) if p.src == fresh[1] and p.message == "0" and
                        p.program == "395185" and p.procedure == "30" and p.handle == b"fresh".hex()
@@ -302,7 +305,7 @@ class Trace:
         end_probe = next((p for p in self.frames if p.src == fresh[1] and p.dst == fresh[0] and
                           p.flags & 5 and p.number > notice.number), None)
         if end_probe is None:
-            raise IncompleteCheck("fresh callback observation window did not finish")
+            raise IncompleteTest("fresh callback observation window did not finish; capture through its closing probe")
         for p in self.frames:
             if (closed.number < p.number <= end_probe.number and p.dst == callback[0] and
                     p.src[0] == callback[1][0] and (p.flags & 2 or p.size)):

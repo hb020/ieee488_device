@@ -9,8 +9,7 @@ from gateway_p0 import run_gateway_rawrpc
 from gateway_p1_common import BenchUnsafe, P1Bench
 from gateway_tshark import CaptureError
 from gateway_rawrpc import (
-    DEFAULT_TIMEOUT_MS, IncompleteCheck, RpcError, Vxi11Core, Vxi11Error, bus_status, expect_read, fixture_id,
-    write_all,
+    DEFAULT_TIMEOUT_MS, IncompleteTest, RpcError, Vxi11Core, Vxi11Error, bus_status, require_fixture,
 )
 from gateway_recovery import assess_recovery_capture, run_recovery
 from visadevice_base import visadevice_base
@@ -19,6 +18,8 @@ from visadevice_base import visadevice_base
 def _assess_capture(bench: P1Bench, test: int):
     capture = bench.tshark
     assert capture is not None
+    # Offline packet analysis after disconnect: there is no bus activity to trace.
+    bench.logic = None
     try:
         trace = capture.read()
     except CaptureError as exc:
@@ -77,9 +78,10 @@ class visadevice_gateway_rawrpc:
         interface = self.options["gateway_interface"]
         try:
             if not self.options.get("gateway_isolated_bus"):
-                raise IncompleteCheck("confirm the isolated, quiescent fixture bus with --gateway-isolated-bus")
+                raise IncompleteTest("confirm the isolated, quiescent fixture bus with --gateway-isolated-bus")
             if test == 4:
-                success = run_gateway_rawrpc(self.device_ip, interface, addresses, self.options.get("gateway_pass_control_address"))
+                success = run_gateway_rawrpc(self.device_ip, interface, addresses, self.options.get("gateway_pass_control_address"),
+                                             self.options.get("logic_analyzer"))
                 self.succeeded = int(success)
                 self.failed = int(not success)
                 return success
@@ -94,6 +96,7 @@ class visadevice_gateway_rawrpc:
                                 self.options.get("gateway_evidence"), self.options.get("gateway_run_id"),
                                 self.options.get("gateway_peer_server"))
                 bench.tshark = self.options.get("tshark")
+                bench.logic = self.options.get("logic_analyzer")
                 if bench.tshark is not None:
                     after_disconnect.callback(_assess_capture, bench, test)
                 # Do not let a later group (notably P0's handoff) drive an
@@ -102,11 +105,11 @@ class visadevice_gateway_rawrpc:
                 with bench.interface_link() as bus:
                     gateway = bus_status(core, bus.lid, 8)
                     if any(int(a.split(",")[0]) == gateway for a in addresses):
-                        raise IncompleteCheck("fixture primary address collides with gateway")
+                        raise IncompleteTest("fixture primary address collides with gateway")
                     if bus_status(core, bus.lid, 5) != 1:
-                        raise IncompleteCheck("gateway is not controller-in-charge; restore control first")
+                        raise IncompleteTest("gateway is not controller-in-charge; restore control first")
                     if bus_status(core, bus.lid, 2) != 0:
-                        raise IncompleteCheck("SRQ already asserted; restore the idle fixture bus first")
+                        raise IncompleteTest("SRQ already asserted; restore the idle fixture bus first")
                 if test == 1:
                     bench.addresses, hp_peer = identify_srq_peers(bench)
                     self.stop_bus = False
@@ -114,9 +117,7 @@ class visadevice_gateway_rawrpc:
                 else:
                     for address in addresses:
                         with bench.peer(address) as peer:
-                            write_all(core, peer.lid, b"EOS\n", end=True)
-                            write_all(core, peer.lid, b"*IDN?\n", end=True)
-                            expect_read(core, peer.lid, 64, fixture_id(address), 4)
+                            require_fixture(core, peer.lid, address)
                     self.stop_bus = False
                     {0: run_control, 2: run_locking, 3: run_recovery}[test](bench)
             result = bench.report
@@ -126,7 +127,7 @@ class visadevice_gateway_rawrpc:
             self.failed = int(bool(result.failed))
             self.incomplete = int(not self.failed and bool(result.incomplete))
             self.succeeded = int(not self.failed and not self.incomplete)
-        except IncompleteCheck as exc:
+        except IncompleteTest as exc:
             logger.warning(f"INCOMPLETE {name}: {exc}")
             self.incomplete = 1
         except (BenchUnsafe, OSError, RpcError, struct.error) as exc:

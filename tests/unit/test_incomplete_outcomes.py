@@ -1,0 +1,280 @@
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+import pyvisa
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "visatest"))
+
+from visadevice_base import IncompleteTest, visadevice_base
+from visadevice_delay import visadevice_delay
+from visadevice_longwr import visadevice_longwr
+from visadevice_protocol import require_fixture, visadevice_protocol
+from visadevice_remotelocal import visadevice_remotelocal
+from visadevice_testsrq import visadevice_testsrq
+
+
+class IncompleteOutcomeTests(unittest.TestCase):
+    def test_base_runner_counts_incomplete_without_counting_a_failure(self):
+        tester = visadevice_base.__new__(visadevice_base)
+        tester._inst_contexts = {1: {"address": "5", "resource_name": "GPIB::5::INSTR"}}
+        tester.open_instrument = Mock(return_value=(0, ""))
+        tester.initialize_instrument = Mock(return_value=True)
+        tester.test_instrument = Mock(side_effect=IncompleteTest("state was not observed"))
+        tester.close_instrument = Mock()
+
+        with self.assertLogs(level="WARNING"):
+            result = tester.run(0)
+
+        self.assertFalse(result)
+        self.assertEqual((tester.succeeded, tester.failed, tester.skipped, tester.incomplete), (0, 0, 0, 1))
+        tester.close_instrument.assert_called_once_with(1)
+
+    def test_base_runner_counts_fixture_missing_during_setup_as_incomplete(self):
+        tester = visadevice_base.__new__(visadevice_base)
+        tester._inst_contexts = {1: {"resource_name": "GPIB::5::INSTR"}}
+        tester.open_instrument = Mock(side_effect=IncompleteTest("requires firmware fixture"))
+        tester.close_instrument = Mock()
+
+        with self.assertLogs(level="WARNING"):
+            result = tester.run(0)
+
+        self.assertFalse(result)
+        self.assertEqual((tester.succeeded, tester.failed, tester.skipped, tester.incomplete), (0, 0, 0, 1))
+
+    def test_fixture_only_visa_tests_report_wrong_identity_as_incomplete(self):
+        for tester_type, test_index in ((visadevice_longwr, 0), (visadevice_delay, 0), (visadevice_delay, 1),
+                                        (visadevice_delay, 2)):
+            with self.subTest(tester=tester_type.__name__, test=test_index):
+                tester = tester_type.__new__(tester_type)
+                tester._inst_contexts = {1: {"address": "5"}}
+                tester.close = Mock()
+                with self.assertRaisesRegex(IncompleteTest, "ieee488_device firmware fixture"):
+                    tester.get_instrument_commands(1, "Other,Instrument,Model,1", test_index)
+
+    def test_fixture_only_visa_tests_report_unavailable_address_as_incomplete(self):
+        class ResourceManager:
+            def open_resource(self, _resource_name):
+                raise pyvisa.VisaIOError(pyvisa.constants.StatusCode.error_timeout)
+
+        tester = visadevice_longwr.__new__(visadevice_longwr)
+        tester.rm = ResourceManager()
+        tester._inst_contexts = {1: {"resource_name": "GPIB::5::INSTR"}}
+        tester.close = Mock()
+
+        with self.assertRaisesRegex(IncompleteTest, "firmware fixture is unavailable"):
+            tester.open_instrument(1, 0)
+
+    def test_remote_local_commands_are_incomplete_when_state_cannot_be_observed(self):
+        class Instrument:
+            def __init__(self):
+                self.operations = []
+
+            def control_ren(self, operation):
+                self.operations.append(operation)
+
+        tester = visadevice_remotelocal.__new__(visadevice_remotelocal)
+        tester.skipped = 0
+        tester._inst_contexts = {}
+        instrument = Instrument()
+        with patch("visadevice_remotelocal.time.sleep"):
+            with self.assertRaisesRegex(IncompleteTest, "neither state transition"):
+                tester.test_instrument(1, {"inst": instrument}, 0)
+
+        self.assertEqual(len(instrument.operations), 2)
+
+    def test_remote_local_unsupported_ren_is_incomplete_not_skipped(self):
+        class Instrument:
+            def control_ren(self, operation):
+                raise NotImplementedError
+
+        tester = visadevice_remotelocal.__new__(visadevice_remotelocal)
+        tester.skipped = 0
+        tester._inst_contexts = {}
+        with patch("visadevice_remotelocal.time.sleep"), self.assertRaisesRegex(IncompleteTest, "backend"):
+            tester.test_instrument(1, {"inst": Instrument()}, 0)
+        self.assertEqual(tester.skipped, 0)
+
+    def test_remote_local_visa_unsupported_operation_is_incomplete(self):
+        class Instrument:
+            def control_ren(self, operation):
+                raise pyvisa.VisaIOError(pyvisa.constants.VI_ERROR_NSUP_OPER)
+
+        tester = visadevice_remotelocal.__new__(visadevice_remotelocal)
+        tester.skipped = 0
+        tester._inst_contexts = {}
+        with patch("visadevice_remotelocal.time.sleep"), self.assertRaisesRegex(IncompleteTest, "does not support REN"):
+            tester.test_instrument(1, {"inst": Instrument()}, 0)
+
+    def test_remote_local_unexpected_ren_error_is_failure_not_skip_or_success(self):
+        class Instrument:
+            def control_ren(self, operation):
+                raise RuntimeError("transport failed")
+
+        tester = visadevice_remotelocal.__new__(visadevice_remotelocal)
+        tester.skipped = 0
+        tester._inst_contexts = {}
+        with patch("visadevice_remotelocal.time.sleep"), self.assertLogs("visadevice_remotelocal", level="ERROR"):
+            result = tester.test_instrument(1, {"inst": Instrument()}, 0)
+        self.assertFalse(result)
+        self.assertEqual(tester.skipped, 0)
+
+    def test_srq_single_and_multiple_emitter_checks_are_incomplete_with_one_device(self):
+        tester = visadevice_testsrq.__new__(visadevice_testsrq)
+        tester.resource_type = "gpib"
+        tester._inst_contexts = {1: {"address": "5", "resource_name": "GPIB::5::INSTR"}}
+        tester.close_instrument = Mock()
+
+        for test_index, label in ((3, "multiple listeners"), (4, "multiple emitters")):
+            with self.subTest(label=label), self.assertLogs("visadevice_testsrq", level="WARNING") as logs:
+                result = tester.run(test_index)
+            self.assertFalse(result)
+            self.assertEqual((tester.incomplete, tester.skipped, tester.failed), (1, 0, 0))
+            self.assertIn("add a second distinct SRQ-capable instrument with -a", logs.output[0])
+
+    def test_srq_multiple_checks_require_distinct_configured_addresses(self):
+        tester = visadevice_testsrq.__new__(visadevice_testsrq)
+        tester.resource_type = "gpib"
+        tester._inst_contexts = {
+            1: {"address": "5,0", "resource_name": "GPIB::5::INSTR"},
+            2: {"address": "5,1", "resource_name": "GPIB::5::INSTR"},
+        }
+        tester.close_instrument = Mock()
+
+        with self.assertLogs("visadevice_testsrq", level="WARNING"):
+            result = tester.run(3)
+
+        self.assertFalse(result)
+        self.assertEqual((tester.incomplete, tester.skipped, tester.failed), (1, 0, 0))
+
+    def test_srq_multiple_checks_are_incomplete_when_a_configured_peer_lacks_srq_support(self):
+        for test_index in (3, 4):
+            with self.subTest(test_index=test_index):
+                tester = visadevice_testsrq.__new__(visadevice_testsrq)
+                tester.resource_type = "gpib"
+                tester._inst_contexts = {
+                    1: {"address": "5", "resource_name": "GPIB::5::INSTR"},
+                    2: {"address": "6", "resource_name": "GPIB::6::INSTR"},
+                }
+                tester.prepare_instrument_context = Mock()
+                tester.open_instrument = Mock(side_effect=[(0, ""), (-1, "not SRQ-capable")])
+                tester.close_instrument = Mock()
+                tester._prepare_to_listen_for_srq = Mock(return_value=True)
+                tester._enable_listen_for_srq = Mock(return_value=True)
+
+                with self.assertLogs("visadevice_testsrq", level="WARNING") as logs:
+                    result = tester.run(test_index)
+
+                self.assertFalse(result)
+                self.assertEqual((tester.incomplete, tester.skipped, tester.failed), (1, 0, 0))
+                self.assertTrue(any("SRQ-capable" in line for line in logs.output))
+                self.assertEqual(tester.close_instrument.call_count, 2)
+
+    def test_srq_multiple_checks_remain_skipped_for_socket_resources(self):
+        tester = visadevice_testsrq.__new__(visadevice_testsrq)
+        tester.resource_type = "socket"
+        tester._inst_contexts = {1: {"resource_name": "TCPIP::host::5025::SOCKET"}}
+        tester.close_instrument = Mock()
+
+        with self.assertLogs("visadevice_testsrq", level="INFO"):
+            result = tester.run(3)
+
+        self.assertTrue(result)
+        self.assertEqual((tester.incomplete, tester.skipped, tester.failed), (0, 1, 0))
+
+    def test_local_protocol_missing_fixture_is_counted_as_incomplete(self):
+        class FakeBus:
+            primary_address = 21
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def send_ifc(self):
+                pass
+
+            def control_ren(self, _operation):
+                pass
+
+            def send_command(self, command):
+                return len(command), 0
+
+            def control_atn(self, _operation):
+                pass
+
+            def write_raw(self, data):
+                return len(data)
+
+            def read_raw(self):
+                raise pyvisa.VisaIOError(pyvisa.constants.StatusCode.error_timeout)
+
+        class FakeResourceManager:
+            def open_resource(self, _resource):
+                return FakeBus()
+
+        tester = visadevice_protocol.__new__(visadevice_protocol)
+        tester.options = {"protocol_gpib": "GPIB0::INTFC", "protocol_console": None}
+        tester.inst_addresses = ["5"]
+        tester._inst_contexts = {}
+        tester.rm = FakeResourceManager()
+        tester.close = Mock()
+
+        with patch("visadevice_protocol.GPIBInterface", FakeBus), self.assertLogs(
+            "visadevice_protocol", level="WARNING"
+        ):
+            result = tester.run(1)
+
+        self.assertFalse(result)
+        self.assertEqual((tester.succeeded, tester.failed, tester.incomplete), (0, 0, 1))
+
+    def test_local_protocol_wrong_fixture_identity_is_incomplete(self):
+        class FakeBus:
+            primary_address = 21
+
+            def __init__(self, identity):
+                self.identity = identity
+
+            def send_command(self, command):
+                return len(command), 0
+
+            def control_atn(self, _operation):
+                pass
+
+            def write_raw(self, data):
+                return len(data)
+
+            def read_raw(self):
+                return self.identity
+
+        bus = FakeBus(b"Other,Instrument,Model,1.0\r\n")
+        with self.assertRaisesRegex(IncompleteTest, "expected ieee488_device firmware fixture identity"):
+            require_fixture(bus, bytes([0x25]), "5")
+
+    def test_selected_local_protocol_tests_mark_missing_setup_incomplete(self):
+        cases = (
+            (0, {"protocol_gpib": None, "protocol_console": "ASRL3::INSTR"}, ["5"], "protocol-gpib"),
+            (1, {"protocol_gpib": None, "protocol_console": None}, ["5"], "protocol-gpib"),
+            (2, {"protocol_gpib": None, "protocol_console": None}, ["5"], "protocol-gpib"),
+            (0, {"protocol_gpib": "GPIB0::INTFC", "protocol_console": None}, ["5"], "protocol-console"),
+            (2, {"protocol_gpib": "GPIB0::INTFC", "protocol_console": None}, ["5"], "secondary address"),
+        )
+        for test, options, addresses, expected in cases:
+            with self.subTest(test=test, expected=expected):
+                tester = visadevice_protocol.__new__(visadevice_protocol)
+                tester.options = options
+                tester.inst_addresses = addresses
+                tester._inst_contexts = {}
+                tester.close = Mock()
+                tester.rm = Mock()
+
+                with self.assertLogs("visadevice_protocol", level="WARNING") as logs:
+                    result = tester.run(test)
+
+                self.assertFalse(result)
+                self.assertEqual((tester.incomplete, tester.skipped, tester.failed), (1, 0, 0))
+                self.assertIn(expected, logs.output[0])
+                tester.rm.open_resource.assert_not_called()
+

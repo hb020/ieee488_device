@@ -11,7 +11,7 @@ from gateway_p1_common import BenchUnsafe, P1Bench, require_error
 from gateway_tshark import flow
 from gateway_rawrpc import (
     DOCMD_BUS_STATUS, PORTMAP_PROGRAM, PORTMAP_VERSION, VXI11_CORE_PROGRAM, VXI11_CORE_VERSION,
-    IncompleteCheck, RpcAcceptError, Vxi11Core, Vxi11Error, XdrReader, XdrWriter, bus_status, fixture_id, write_all,
+    IncompleteTest, RpcAcceptError, Vxi11Core, Vxi11Error, XdrReader, XdrWriter, bus_status, fixture_id, write_all,
     expect_read, decode_error,
 )
 
@@ -193,7 +193,8 @@ def _io_timeout(p: P1Bench, mode: str) -> None:
             error, reason, data = p.core.device_read(lid, 64, io_timeout_ms=120)
             if not error and data == fixture_id(p.addresses[0]) and reason == 4:
                 _not_early(start, 120, mode)
-                raise IncompleteCheck("Finite fixture delay ended before the server timeout; use a gated stall")
+                raise IncompleteTest("fixture released the read before the server timeout; gate the peer until after "
+                                      "the timeout")
             require_error(error, 15, "delayed read")
             expected = fixture_id(p.addresses[0])
             problems = []
@@ -214,7 +215,8 @@ def _io_timeout(p: P1Bench, mode: str) -> None:
                 p.tshark.note_call("partial-timeout-write", p.core.rpc, 11, lid, 15)
             if not error and count == len(payload):
                 _not_early(start, 120, mode)
-                raise IncompleteCheck("Finite transfer completed before the server timeout; use a gated stall")
+                raise IncompleteTest("fixture completed the write before the server timeout; gate the peer until "
+                                      "after the timeout")
             require_error(error, 15, mode)
             if not 0 <= count < len(payload):
                 raise AssertionError(f"Write timeout reported an impossible partial size: {count}")
@@ -222,7 +224,8 @@ def _io_timeout(p: P1Bench, mode: str) -> None:
         _not_early(start, 120, mode)
         if mode == "progressing write":
             if not count:
-                raise IncompleteCheck("No bytes accepted before timeout; interbyte progress was not staged")
+                raise IncompleteTest("no write bytes arrived before timeout; stage a byte, then gate the next byte "
+                                      "past the timeout")
             p.partial("partial-timeout-write", count)
 
 
@@ -238,12 +241,12 @@ def partial_read_timeout(p: P1Bench) -> None:
         _not_early(start, 240, "partial read")
         stream = bytes((37 * i + 11) & 255 for i in range(64)) + b"\r\n"
         if error == 0 and reason == 5 and data == stream:
-            raise IncompleteCheck("Finite fixture stream finished before the rounded timeout")
+            raise IncompleteTest("fixture stream finished before the rounded timeout; gate the peer after a prefix")
         require_error(error, 15, "partial read")
         if reason or not stream.startswith(data) or len(data) >= len(stream):
             raise AssertionError(f"Partial read timeout reason {reason}, unexpected data {data!r}")
         if not data:
-            raise IncompleteCheck("No prefix observed before timeout; verify with a stalled peer")
+            raise IncompleteTest("no read prefix arrived before timeout; stage a prefix, then gate the peer")
         p.partial("partial-timeout-read", len(data))
 
 
@@ -269,4 +272,4 @@ def run_locking(p: P1Bench) -> None:
         p.logger.info("N/A cross-server case: no second LAN server configured")
     p.case("IEEE 488.2 15.2 timeout disable", lambda: p.evidence(
         "timeout-disable", "Verify bounded stall/release and recovery if a LAN timeout-disable facility exists, "
-        "otherwise document non-applicability"))
+        "otherwise document non-applicability"), bus=False)

@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "visatest"))
 
-from gateway_rawrpc import IncompleteCheck
+from gateway_rawrpc import IncompleteTest
 from gateway_tshark import Trace
 
 
@@ -39,7 +39,7 @@ class WireTests(unittest.TestCase):
         trace = Trace("\n".join(self.rows))
         trace.abort_order(cap)
         cap.gateway_side = False
-        with self.assertRaises(IncompleteCheck):
+        with self.assertRaises(IncompleteTest):
             trace.abort_order(cap)
         cap.gateway_side = True
         rows = self.rows.copy()
@@ -47,7 +47,7 @@ class WireTests(unittest.TestCase):
         reversed_frames = ["\t".join([str(i), str(i), *row.split("\t")[2:]]) for i, row in enumerate(rows, 1)]
         with self.assertRaisesRegex(AssertionError, "write: transfer error 23"):
             Trace("\n".join(reversed_frames)).abort_order(cap)
-        with self.assertRaises(IncompleteCheck):
+        with self.assertRaises(IncompleteTest):
             Trace("\n".join(self.rows[:-1])).abort_order(cap)
 
     def test_teardown_requires_server_close_both_modes_and_observed_fresh_srq(self):
@@ -67,7 +67,7 @@ class WireTests(unittest.TestCase):
         trace = Trace("\n".join(self.rows))
         trace.disconnect_channels(cap)
         del cap.probes[True]
-        with self.assertRaisesRegex(IncompleteCheck, "no fresh SRQ"):
+        with self.assertRaisesRegex(IncompleteTest, "no fresh SRQ"):
             trace.disconnect_channels(cap)
         cap.probes[True] = fresh[0]
         stale = self.connection(1000, old[0][0][1], 9999)
@@ -93,5 +93,11 @@ class WireTests(unittest.TestCase):
         trace.check_overlap(cap)
         trace.check_calls(SimpleNamespace(calls={"read": (right[0], 1, 12, 7, 0)}))
         trace.frames[-2].timestamp = trace.frames[1].timestamp
-        with self.assertRaisesRegex(IncompleteCheck, "overlapping"):
+        with self.assertRaisesRegex(IncompleteTest, "no read overlap"):
             trace.check_overlap(cap)
+
+    def test_ambiguous_connection_message_says_capture_a_complete_unique_flow(self):
+        endpoints, _ = self.connection(4, 2004, 9010)
+        self.packet((endpoints, 4), flags=16)
+        with self.assertRaisesRegex(IncompleteTest, "capture one complete, non-reused flow including its SYN"):
+            Trace("\n".join(self.rows))._connection(endpoints)

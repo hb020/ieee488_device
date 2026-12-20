@@ -11,7 +11,7 @@ from contextlib import ExitStack, contextmanager, nullcontext
 
 from gateway_p1_common import BenchUnsafe, P1Bench, require_error
 from gateway_rawrpc import (
-    IncompleteCheck, READ_CHR, READ_END, RpcError, Vxi11Error, XdrReader, bus_status, expect_read, fixture_id, write_all,
+    IncompleteTest, READ_CHR, READ_END, RpcError, Vxi11Error, XdrReader, bus_status, expect_read, fixture_id, write_all,
 )
 
 
@@ -53,13 +53,16 @@ def identify_srq_peers(p: P1Bench) -> tuple[list[str], tuple[str, bytes] | None]
                 if not identity:
                     identity = _identity(p.core, link.lid, b"*ID?\n")
                 if not re.fullmatch(rb"HP859[0-9][A-Z]?", identity.upper()):
-                    raise IncompleteCheck(f"{address}: unsupported SRQ instrument {identity!r}")
+                    raise IncompleteTest(
+                        f"{address}: unsupported SRQ instrument {identity!r}; use an ieee488_device fixture "
+                        "or a supported HP 66332A/6634B/859x peer"
+                    )
                 model = b"HP859"
             if hp_peer is None:
                 hp_peer = address, model
             p.logger.info(f"{address}: identified SRQ peer {identity.decode('ascii', errors='backslashreplace')}")
     if not fixtures:
-        raise IncompleteCheck("Test 24 requires at least one ieee488_device firmware fixture")
+        raise IncompleteTest("add an ieee488_device firmware fixture address with -a for test 24")
     return fixtures, hp_peer
 
 
@@ -137,7 +140,8 @@ class _Callbacks:
                 deadline = time.monotonic() + quiet
         if missing:
             if self.udp:
-                raise IncompleteCheck(f"Missing UDP callback(s) {dict(missing)}; check capture for datagram loss")
+                raise IncompleteTest(f"Missing UDP callback(s) {dict(missing)}; allow gateway-to-host UDP and "
+                                      "check the capture for packet loss")
             raise AssertionError(f"Missing interrupt callback(s): {dict(missing)}")
 
 
@@ -146,7 +150,7 @@ def _endpoint(core, udp=False):
     # Use the *connected* core's route, not a wildcard, DNS or a user-supplied callback address.
     core_sock = core.rpc.sock
     if core_sock.family != socket.AF_INET:
-        raise IncompleteCheck("VXI-11 callback advertisement requires an IPv4 core connection")
+        raise IncompleteTest("interrupt callbacks require an IPv4 core connection; connect to the gateway over IPv4")
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM if udp else socket.SOCK_STREAM) as listener:
         listener.bind((core_sock.getsockname()[0], 0))
         if not udp:
@@ -263,7 +267,8 @@ def _raise(core, interface, lid):
 def _fixtures(p, count, hp_peer=None):
     addresses = list({fixture_id(addr): addr for addr in p.addresses}.values())
     if len(addresses) + (hp_peer is not None) < count:
-        raise IncompleteCheck(f"Requires {count} distinct addressed IEEE-488.1 fixtures")
+        raise IncompleteTest(f"requires {count} distinct addressed IEEE-488.1 requesters; add another fixture "
+                              "or supported HP peer and include its address with -a")
     core = p.core
     with p.interface_link() as interface, ExitStack() as links, ExitStack() as reset:
         peers = []

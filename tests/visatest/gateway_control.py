@@ -9,7 +9,7 @@ from pyvisa.resources import SerialInstrument
 
 from gateway_p1_common import BenchUnsafe, P1Bench, require_error
 from gateway_rawrpc import (
-    DOCMD_ATN_CONTROL, DOCMD_REN_CONTROL, IncompleteCheck, READ_END, RpcError, Vxi11Error, bus_status, expect_docmd,
+    DOCMD_ATN_CONTROL, DOCMD_REN_CONTROL, IncompleteTest, READ_END, RpcError, Vxi11Error, bus_status, expect_docmd,
     expect_read, fixture_id, send_interface_commands, write_all,
 )
 from visadevice_base import visadevice_base
@@ -71,14 +71,14 @@ def restore_idle_bus(p, bus, initial_ren):
 
 def _require_peer(addresses):
     if not addresses:
-        raise IncompleteCheck("requires an addressed IEEE-488 test fixture")
+        raise IncompleteTest("add at least one addressed IEEE-488 test fixture with -a")
     return addresses[0]
 
 
 def _distinct(addresses):
     parts = {tuple(map(int, a.split(","))) for a in addresses}
     if len(parts) != len(addresses) or any(len(a) == 2 and a[:1] in parts for a in parts):
-        raise IncompleteCheck("negative controls require distinct fixture addresses")
+        raise IncompleteTest("negative controls need distinct fixture addresses; list each peer with -a")
 
 
 def _wire(p, bus, proc, interface, key):
@@ -151,7 +151,7 @@ def _clear_effect(p, bus, interface):
             with p.peer(address) as link:
                 _status(p, link.lid, 0 if interface or not i else (1, 4)[i % 2], address)
     if len(p.addresses) < 2:
-        raise IncompleteCheck("single peer cleared; a second peer is required to distinguish SDC from DCL")
+        raise IncompleteTest("single peer cleared; add a second addressed fixture with -a to distinguish SDC from DCL")
 
 
 def _collect(consoles, events):
@@ -163,7 +163,7 @@ def _collect(consoles, events):
             for console, buf in zip(consoles, data):
                 n = console.bytes_in_buffer
                 if len(buf) + n > 65536:
-                    raise IncompleteCheck("ASRL output flooded the observation window")
+                    raise IncompleteTest("ASRL output exceeded 64 KiB; use a dedicated console with only test debug events")
                 if n:
                     buf.extend(console.read_bytes(n))
             remaining = deadline - time.monotonic()
@@ -171,11 +171,12 @@ def _collect(consoles, events):
                 break
             time.sleep(min(remaining, 0.01))
     except (OSError, VisaIOError) as exc:
-        raise IncompleteCheck(f"ASRL observation unavailable: {exc}") from exc
+        raise IncompleteTest(f"ASRL observation unavailable ({exc}); check the console resource, cable and access") from exc
     results = []
     for buf in data:
         if buf and not buf.endswith(b"\n"):
-            raise IncompleteCheck("incomplete ASRL line at the observation boundary")
+            raise IncompleteTest("ASRL line was truncated at the observation boundary; capture the full "
+                                  "newline-terminated event")
         lines = buf.decode("ascii", "replace").splitlines()
         results.append([s for s in lines if s in events])
     return results
@@ -186,7 +187,7 @@ def _observe(consoles, events, expected, addresses, *, setup=False):
     if got != expected:
         message = f"ASRL {addresses}: expected {expected}, observed {got}"
         if setup:
-            raise IncompleteCheck(f"fixture/console preflight: {message}; verify mapping and debug level")
+            raise IncompleteTest(f"fixture/console preflight: {message}; map the right address and enable verbose debug output")
         raise AssertionError(message)
 
 
@@ -198,11 +199,11 @@ def _console_peers(p, proc, interface):
 def _serial_effect(p, bus, console, proc, interface):
     addresses, needed = _console_peers(p, proc, interface)
     if not addresses:
-        raise IncompleteCheck("requires an address-mapped ASRL fixture console")
+        raise IncompleteTest("add an address-mapped VISA ASRL console with --gateway-console ADDRESS=RESOURCE")
     _distinct(addresses)
     streams = [console(a) for a in addresses]
     if len({s.resource_name for s in streams}) != len(streams):
-        raise IncompleteCheck("each peer needs a separate ASRL console")
+        raise IncompleteTest("map each observed fixture to its own ASRL console with --gateway-console")
     _reset_rl(p, bus)
     _collect(streams, set())  # Discard stale lines, including reset-to-local reports.
     events = {"trigger"} if proc == TRIGGER else RL
@@ -246,7 +247,8 @@ def _serial_effect(p, bus, console, proc, interface):
         require_error(p.core.generic(bus if interface else target.lid, proc), 8 if rejected else 0, f"proc {proc}")
         _observe(streams, events, expected, addresses)
     if n < needed:
-        raise IncompleteCheck(f"observed effects on {addresses}; full routing check needs {needed} peers with consoles")
+        raise IncompleteTest(f"observed effects on {addresses}; add {needed - n} distinct addressed peer(s) and "
+                              "map each to its own console with --gateway-console")
 
 
 def run_control(p: P1Bench) -> None:
@@ -269,15 +271,15 @@ def run_control(p: P1Bench) -> None:
             try:
                 rm = manager()
                 if rm.resource_info(name).interface_type.name != "asrl":
-                    raise IncompleteCheck(f"{address}: {name} is not an ASRL console")
+                    raise IncompleteTest(f"{address}: {name} is not a VISA ASRL resource; use a serial console resource")
                 stream = stack.enter_context(rm.open_resource(name, open_timeout=1000))
                 if not isinstance(stream, SerialInstrument):
-                    raise IncompleteCheck(f"{address}: {name} is not an ASRL console")
+                    raise IncompleteTest(f"{address}: {name} is not a VISA ASRL resource; use a serial console resource")
                 stream.timeout = 200
                 stream.baud_rate = 115200
                 return stream
             except (OSError, VisaIOError, ValueError, RuntimeError) as exc:
-                raise IncompleteCheck(f"cannot use console {address}={name}: {exc}") from exc
+                raise IncompleteTest(f"cannot open console {address}={name} ({exc}); check its VISA resource and access") from exc
 
         try:
             for proc, interface, rule, operation, observation in MAPPINGS:
@@ -295,6 +297,6 @@ def run_control(p: P1Bench) -> None:
                     p.evidence, key,
                     f"Correlate {observation} with the {resource} request/XID at the gateway; verify the mapped sequence "
                     "and its final handshake precede the reply, or no bus action for a rejected request.",
-                ))
+                ), bus=False)
         finally:
             restore_idle_bus(p, bus, initial_ren)

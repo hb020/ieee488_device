@@ -20,8 +20,17 @@
   - [IEEE-488.1 SCPI test commands](#ieee-4881-scpi-test-commands)
   - [Building and flashing](#building-and-flashing)
 - [Test tools](#test-tools)
+    - [Test outcomes](#test-outcomes)
     - [Tests 20–22: local GPIB protocol](#tests-2022-local-gpib-protocol)
     - [Tests 23–27: LAN gateway raw-RPC checks](#tests-2327-lan-gateway-raw-rpc-checks)
+      - [Clearing `INCOMPLETE` gateway checks](#clearing-incomplete-gateway-checks)
+      - [GPIB bus traces with a logic analyzer](#gpib-bus-traces-with-a-logic-analyzer)
+        - [When the logic analyzer is needed](#when-the-logic-analyzer-is-needed)
+        - [Installation](#installation)
+        - [Starting and stopping DSView](#starting-and-stopping-dsview)
+        - [Connecting the analyzer](#connecting-the-analyzer)
+        - [Running](#running)
+        - [Manual traces for other tests](#manual-traces-for-other-tests)
       - [Evidence needed for a pass](#evidence-needed-for-a-pass)
 - [TODO](#todo)
 - [AI disclaimer](#ai-disclaimer)
@@ -258,7 +267,9 @@ usage: python3 visatest [-h] [-t {vxi11,hislip,socket,gateway}] [-p PORT] [-a AD
                         [--gateway-interface GATEWAY_INTERFACE] [--gateway-pass-control-address ADDRESS]
                         [--gateway-isolated-bus] [--gateway-console ADDRESS=ASRL_RESOURCE] [--gateway-peer-server HOST]
                         [--gateway-evidence JSON] [--gateway-run-id GATEWAY_RUN_ID] [-L {DEBUG,INFO,WARNING,ERROR,CRITICAL}]
-                        [--tshark INTERFACE DIRECTORY] [--tshark-gateway-side] [-o FILE] [--discover [id]] [--info] [--attributes]
+                        [--tshark INTERFACE DIRECTORY] [--tshark-gateway-side] [--logic-analyzer {manual,auto} DIRECTORY]
+                        [--logic-analyzer-map JSON] [-o FILE] [--discover [id]]
+                        [--info] [--attributes]
                         [device_ip]
 
 Test VXI-11.2 gateways and other VISA devices
@@ -345,9 +356,21 @@ options:
                         A client capture can establish disconnect-channels in test 26, not gateway transmit order.
                         No LAN capture replaces physical GPIB traces, fixture observations or controlled fault tests.
   --tshark-gateway-side
-                        Let test 26 verify from the capture that the gateway sent the abort reply before error 23.
-                        Use only with a gateway-link tap or an order-preserving mirror of the gateway port.
-                        Seeing every reply at the client proves arrival order, not send order across TCP connections.
+                        Let test 26 verify from the capture the exact packet order at the gateway.
+                        Use only with a gateway-link tap or an order-preserving mirror of the gateway port,
+                        specifying otherwise may lead to false test results.
+  --logic-analyzer {manual,auto} DIRECTORY
+                        Trace the GPIB bus with a DSView logic analyzer (dsview-ctl) in tests 23–27. Off by default.
+                        Saves one VCD per case of 23–26 and per bus phase of 27, for --gateway-evidence review.
+                        Choose manual to start and set up DSView yourself, or auto to let the suite do it.
+                        A trace that does not cover its operations leaves the check INCOMPLETE.
+                        auto: the suite starts a headless DSView if none is running, selects the first analyzer,
+                        sets stream mode, 16 channels, up to 20 MHz, at least 60 s and a 1.4 V threshold,
+                        and quits DSView at the end if it started it.
+  --logic-analyzer-map JSON
+                        Override the analyzer wiring with a JSON object mapping each of the 16 signals
+                        (ATN, SRQ, IFC, NDAC, NRFD, DAV, EOI, REN, DIO8, DIO7, DIO6, DIO5, DIO4, DIO3, DIO2, DIO1) to an analyzer channel.
+                        Default: channels 0–15 in that order.
   -L, --log-level {DEBUG,INFO,WARNING,ERROR,CRITICAL}
                         Set logging verbosity for the runner, test modules and VISA backends. Default: INFO.
   -o, --log-file FILE   Write log messages to FILE instead of logging to the console.
@@ -360,6 +383,26 @@ options:
 Console and file logs use `timestamp - level - test number and title - message`.
 Messages outside a numbered test use `-` in the test field.
 Using `-o` overwrites an existing log file rather than appending to it.
+
+### Test outcomes
+
+| Outcome | Meaning |
+| --- | --- |
+| **Skipped (`SKIPPED`)** | The check was deliberately left out because it is not supported or enabled for this setup, for example because local protocol tests were not enabled or the selected resource type does not support the check. It provides no pass evidence. |
+| **Succeeded (`OK` / `PASS`)** | The exercised checks passed and any required evidence was available. |
+| **Failed (`FAIL` / `FAILED`)** | A check found an unexpected result, or an execution/cleanup error prevented successful completion. Investigate the reported error. |
+| **Incomplete (`INCOMPLETE`)** | A required check could not be decided because setup or evidence was missing, for example a second fixture or a reviewed bus trace. Supply what the message requests; this is not a pass. |
+
+Skipped checks do not make the run unsuccessful, but reduce its coverage.
+Incomplete checks prevent a full pass; unlike failed checks, they do not
+establish that the tested behavior was wrong.
+Tests 12–15 require an `ieee488_device` firmware fixture; if the fixture cannot
+be confirmed at the configured address, they report `INCOMPLETE`.
+Tests 9 and 10 require two distinct SRQ-capable instruments; with only one,
+they are `INCOMPLETE`, including under `-T 0`. Test 19 issues Remote/Local
+commands but cannot independently observe the resulting state, so successful
+commands are also reported as `INCOMPLETE`. If REN control is unsupported, use
+a backend and instrument that support it.
 
 ### Tests 20–22: local GPIB protocol
 
@@ -375,6 +418,9 @@ gateway or a second test device.
 | **20 — REN clears lockout** | One device running this repository's firmware, plus its 115200-baud VISA serial console (`--protocol-console`). Use the firmware's `d` menu command to select **verbose** debug output; the test reads the remote/local state messages from that console. |
 | **21 — Repeated serial-poll RQS** | One device running this firmware. It must respond to `*CLS` and `SRQ` and report RQS on two reads in the same serial poll. No serial console. |
 | **22 — Extended talker OSA** | One device running this firmware, configured with a secondary address and with EOI enabled on replies. Pass `-a primary,secondary`. The test checks the firmware's `*IDN?` response after matching addressing. No serial console. |
+
+If one of these tests is selected without its required interface, console, or
+secondary address, it reports `INCOMPLETE`.
 
 ```sh
 python3 tests/visatest -a 5,1 -T 20 21 22 \
@@ -394,6 +440,9 @@ All five tests need a VXI-11.2 gateway under test with a dedicated, quiescent
 GPIB bus. Pass `--gateway-isolated-bus` even with `-T 0`; otherwise the
 selected raw-RPC tests are **incomplete** without opening a connection.
 A local `GPIB::INTFC` does not substitute for the gateway.
+Tests 23 and 25–27 verify each configured device address with the fixture's
+identity before checking behavior; a missing or different fixture is reported
+as `INCOMPLETE`.
 
 Use fixtures running this repository's firmware at distinct addresses:
 the suite checks the firmware identity and relies on its specific commands
@@ -410,6 +459,24 @@ use a supported HP instrument as its second SRQ requester.
 | **26 — Errors, abort, disconnect recovery** | One firmware fixture for slow transfers, abort and reconnect. | No second gateway or serial console. If a transfer finishes before the abort can be observed, a fixture that can pause at a byte boundary is needed for that check. |
 | **27 — P0 conformance** | One fixture minimum. Add secondary-addressed fixtures if you want to exercise extended addressing. | No second gateway required. For the final Pass Control check, add an independently controlled GPIB controller on the same bus. It may be another gateway or a local GPIB controller capable of accepting and restoring control; it is **not** another device running this firmware. |
 
+#### Clearing `INCOMPLETE` gateway checks
+
+An `INCOMPLETE` result means the check could not be decided from this run; it
+is not a pass. Add the missing setup or evidence below, then rerun the affected
+test. Reviewed observations can be supplied with `--gateway-evidence`; each
+entry needs a nonempty `capture`, `observation` and `verdict: "pass"`. Partial
+transfer entries also need `accepted_bytes` counted from GPIB handshakes.
+If an analyzer window ends before its operations, increase its duration or use
+stream mode, then rerun; a VCD alone is not a reviewed evidence entry.
+
+| Test | What is needed to complete an `INCOMPLETE` check |
+| --- | --- |
+| **23 — Control** | List 2 distinct fixtures for clear and 3 for full trigger routing with `-a`. Map each required fixture to its own verbose serial console using `--gateway-console`. Review each bus/RPC trace against its request/XID and reply. |
+| **24 — Interrupts** | Add a second addressed requester for overlapping SRQ; use IPv4 and allow gateway-to-host callbacks. Review SRQ edges and serial-poll/RQS. TShark needs one unambiguous flow including its SYN. |
+| **25 — Ordering/timeouts** | Count partial-write handshakes in `accepted_bytes`; review overlapping calls and noninterleaved bus transfers. Stage a bounded timeout-disable stall/release or review why that facility is not applicable. |
+| **26 — Recovery** | Count partial-transfer handshakes. Gate the peer mid-transfer and abort before the RPC timeout. For abort-reply order, capture at a gateway-side tap with `--tshark-gateway-side` or provide reviewed evidence. |
+| **27 — P0** | Pass Control needs `--gateway-pass-control-address` for a separate, independently controlled peer. The over-limit probe needs `maxRecvSize` below the 1 MiB safety cap. |
+
 For optional LAN evidence, install Wireshark and select a capture interface
 (`tshark -D`; on macOS the runner also finds TShark inside Wireshark.app).
 For example, from the repository root:
@@ -422,6 +489,181 @@ python3 tests/visatest 192.168.7.133 -t gateway -V py -a 5 \
 Replace `en8` with your actual interface, and `logs` with the directory in which to logs. 
 With `-T 0` only tests 23–26 are captured. Each gets a new gateway-filtered pcapng, including on a test failure
 or safety stop. If you do not use this option, no TShark installation is needed.
+
+#### GPIB bus traces with a logic analyzer
+
+TShark only sees the LAN. Evidence about the GPIB bus itself (handshakes,
+ATN/EOI/SRQ/IFC/REN and data bytes) needs a logic analyzer on the bus. With
+`--logic-analyzer {manual,auto} DIRECTORY`, the suite drives a DreamSourceLab logic analyzer
+through `dsview-ctl`, the command-line client of the DSView control interface.
+Captures are off by default and independent of `--tshark`; use both to get the
+LAN and the bus side of the same run.
+
+##### When the logic analyzer is needed
+
+| Test | Situation | What the bus trace must show |
+| --- | --- | --- |
+| **23 — Control** | Always for a full pass: every `control.*` evidence entry. | Device/interface clear, trigger, remote and local: the addressed command bytes (ATN asserted) and handshakes before the RPC reply; no bus action for a rejected interface call. |
+| **24 — Interrupts, SRQ** | Always for a full pass: `interrupt.serial_poll_trace`. | SRQ edges (also with two requesters), the addressed serial poll (SPE, talk address, status byte, SPD) and RQS acknowledgement; no poll for the rejected interface poll (error 8). |
+| **25 — Locking, ordering** | `same-target-order` and `partial-timeout-write`; `timeout-disable` only if the gateway has such a facility. | Noninterleaved bus transfers for overlapping same-target calls; the number of data bytes accepted (DAV/NRFD/NDAC handshakes) before the write timed out. |
+| **26 — Recovery** | `partial-timeout-read`, `partial-abort-read`, `partial-abort-write`; bus part of `abort-exclusions` and `device-io-errors` when staged. | Accepted data bytes before the timeout or abort, counted from handshakes, not copied from the RPC reply. `abort-reply-order` and `disconnect-channels` are LAN checks (TShark), not analyzer checks. |
+| **27 — P0** | When you want bus evidence for what RPC replies cannot show. | Addressing and END (EOI with the last byte), Send Command bytes, ATN/REN control, IFC pulse, and with `--gateway-pass-control-address` the TCT command and the handoff. |
+| **1–22** | Not automated. Use the [manual recipe](#manual-traces-for-other-tests) when checking bus behavior, mainly for 20 (REN/LLO), 21 (serial poll/RQS) and 22 (extended talker, OSA). | As required by the check you make. |
+
+You don't need it for ordinary runs of tests 1–22, for LAN-only checks, or if
+the manifest already holds reviewed traces from other equipment. A logic
+analyzer doesn't measure electrical compliance (levels, rise times, loading);
+use a scope for that. Power-on states (for example REN/IFC before the first
+command) need a separately armed, triggered capture.
+
+##### Installation
+
+Use the DSView fork at <https://github.com/mrehkopf/DSView>: it adds the
+control interface and `dsview-ctl`. Upstream DSView doesn't have them.
+
+Follow the installation procedure mentioned there.
+
+Unfortunately, my logic analyzer does not support sigrok on my OS, so I cannot test that, 
+but adding support for sigrok should be easy.
+
+The runner looks for `dsview-ctl` on the PATH, then in
+`/Applications/DSView.app/Contents/MacOS` and `/opt/homebrew/opt/dsview/bin`.
+In automatic mode it starts the `DSView` next to `dsview-ctl` (or the one on
+the PATH).
+
+##### Starting and stopping DSView
+
+`--logic-analyzer`'s first argument chooses who starts, sets up and stops DSView:
+
+- **`manual`** (default): you do. The runner never starts, selects, sets up or
+  quits DSView; it only checks the setup and names the channels. Before a run:
+
+  ```sh
+  DSView --headless &        # or: DSView --control, to keep the window
+  dsview-ctl devices         # the analyzer must be listed, not only the demo device
+  dsview-ctl select 0        # if it isn't the current device
+  dsview-ctl config          # options and choices of this analyzer
+  dsview-ctl set operation_mode="Stream Mode" samplerate=20M duration=60s vth=1.4
+  dsview-ctl channels
+  ```
+
+  and afterwards `dsview-ctl quit`. Check the option names and choices with
+  `dsview-ctl config`; they depend on the model. 20 MHz resolves GPIB
+  handshakes. The duration must cover the longest test case: timeout cases run
+  for several seconds, so prefer stream mode or a long buffer. The runner uses
+  whatever DSView is set to and logs it.
+
+- **`auto`**: the runner does all of the above before any test traffic:
+  - If no DSView serves the control socket, it starts `DSView --headless`
+    and waits up to 30 s for it. If one is already running (for example with
+    its window open), it uses that one.
+  - If the current device isn't an analyzer, it selects the first connected
+    analyzer, waiting up to 30 s for DSView to find it.
+  - It applies these settings, choosing among those the analyzer offers:
+    stream mode (buffer mode with "Upload captured data" if there is no stream
+    mode), a channel mode that enables 16 channels, the highest sample rate up
+    to 20 MHz, the shortest duration of at least 60 s (else the longest one),
+    and a 1.4 V threshold (`5.0V Level` on older models). DSView stores them in
+    the analyzer's profile, as GUI changes are.
+  - At the end of the run, also after a failure, `sys.exit` or Ctrl-C, it
+    quits the DSView it started, which releases the analyzer. A DSView that was
+    already running is left running; quit it before the run (`dsview-ctl quit`)
+    if the suite should also shut it down afterwards. It can't change the device mode: an
+    analyzer left in oscilloscope mode still stops the run.
+
+  ```sh
+  python3 tests/visatest 192.168.7.133 -t gateway -a 5 --gateway-isolated-bus -T 26 \
+    --logic-analyzer auto logs
+  ```
+
+##### Connecting the analyzer
+
+Default wiring: 16 analyzer channels, in this order. Connector pins are those
+of the standard 24-pin IEEE-488 connector.
+
+| Analyzer channel | Signal | Connector pin | | Analyzer channel | Signal | Connector pin |
+| --- | --- | --- | --- | --- | --- | --- |
+| 0 | ATN | 11 | | 8 | DIO8 | 16 |
+| 1 | SRQ | 10 | | 9 | DIO7 | 15 |
+| 2 | IFC | 9 | | 10 | DIO6 | 14 |
+| 3 | NDAC | 8 | | 11 | DIO5 | 13 |
+| 4 | NRFD | 7 | | 12 | DIO4 | 4 |
+| 5 | DAV | 6 | | 13 | DIO3 | 3 |
+| 6 | EOI | 5 | | 14 | DIO2 | 2 |
+| 7 | REN | 17 | | 15 | DIO1 | 1 |
+
+- Connect analyzer ground to logic ground, pin 24 (pins 18–23 are the
+  twisted-pair returns, pin 12 is the shield).
+- Tap the bus side, for example with a stacked connector or a breakout
+  between cable and fixture. Don't probe the MCU side of the SN75160/SN75161
+  transceivers on this board: those signals have other levels and direction
+  semantics.
+- Connect only analyzer inputs and ground. Don't connect any analyzer output,
+  clock output or supply to the bus.
+- The bus uses 5 V TTL levels (low ≤ 0.8 V, high ≥ 2.0 V): set the threshold
+  around 1.4 V and check that your analyzer's inputs tolerate 5 V.
+- All signals are active low: a low level means asserted (true). Traces keep
+  the raw levels. To read a data byte, invert DIO1 (bit 0) to DIO8 (bit 7).
+
+For different wiring, pass `--logic-analyzer-map FILE` with a JSON object
+that maps all 16 signal names to distinct channel numbers, for example:
+
+```json
+{"ATN": 0, "SRQ": 1, "IFC": 2, "NDAC": 3, "NRFD": 4, "DAV": 5, "EOI": 6, "REN": 7,
+ "DIO8": 8, "DIO7": 9, "DIO6": 10, "DIO5": 11, "DIO4": 12, "DIO3": 13, "DIO2": 14, "DIO1": 15}
+```
+
+A missing, unknown or duplicate signal, a shared channel or a channel that the
+analyzer doesn't have stops the run before any test traffic.
+
+##### Running
+
+```sh
+python3 tests/visatest 192.168.7.133 -t gateway -a 5 --gateway-isolated-bus -T 26 \
+  --tshark en8 logs --logic-analyzer manual logs
+```
+
+- **Preflight**, before any test traffic: in automatic mode DSView is first
+  started, the analyzer selected and set up (see
+  [Starting and stopping DSView](#starting-and-stopping-dsview)). Then DSView
+  must be reachable, the current
+  device must be an analyzer (not the demo device or a data file) in logic
+  mode, idle, and able to enable 16 channels. The runner then enables exactly
+  the mapped channels and names them after the signals. DSView keeps this in
+  the analyzer's profile.
+- **Captures:** tests 23–26 get one capture per case and test 27 one per bus
+  phase (device-link I/O per address, interface-link I/O, Send Command, ATN/REN,
+  IFC and Pass Control). Other tests aren't captured, also with `-T 0`. Each
+  capture starts at once (the trigger is ignored) about 0.2 s before the case
+  and is stopped after it. It is saved as
+  `DIRECTORY/test-NN-MM-<case>-<random>.vcd`, and the log names the file with
+  its case.
+- **Coverage:** if the capture ended by itself before the case finished
+  (duration or buffer exhausted), the file is kept as `...-incomplete.vcd` and
+  a passing case becomes `INCOMPLETE`. A failing case stays failed.
+- **Errors:** if `dsview-ctl` fails, the runner stops with exit code 1 after the
+  case's own cleanup. A tool failure while a case is already failing is logged
+  without hiding that failure.
+
+A saved trace is an acquisition, not a verdict. Open the VCD (for example in
+PulseView or GTKWave), review it, and record the result in the
+`--gateway-evidence` manifest: set `capture` to the VCD and, for partial
+transfers, `accepted_bytes` to the number of DAV handshakes accepted. The
+analyzer and the LAN capture don't share a clock: correlate them by sequence
+(the bus activity between an RPC call and its reply), not by absolute time.
+
+##### Manual traces for other tests
+
+For tests 1–22 or a power-on check, arm a triggered capture yourself, then
+start the test or the power-up in another terminal:
+
+```sh
+dsview-ctl trigger 0=falling --position 10    # first ATN assertion
+dsview-ctl capture -o logs/test-20.vcd        # waits for the trigger, then exports
+dsview-ctl trigger --clear                    # afterwards: DSView keeps the trigger
+```
+
+Trigger on channel 2 (IFC) or 7 (REN) for power-on states.
 
 #### Evidence needed for a pass
 
@@ -473,7 +715,8 @@ Replace `21` with the peer controller's actual primary address, distinct from
 the gateway's and all fixture addresses. The external controller must restore
 the bus before reuse. Without the Pass Control option,
 the suite reports that complete P0 checks were not run. Do not use this mode
-on a production bus. Bus-level signal effects still need a GPIB analyzer;
+on a production bus. Bus-level signal effects still need a GPIB analyzer
+(see [GPIB bus traces with a logic analyzer](#gpib-bus-traces-with-a-logic-analyzer));
 LAN RPC replies alone do not prove the physical TCT/IFC/ATN/EOI behavior.
 
 To run the gateway unit tests without hardware, use `python3 -m unittest discover -s tests/unit` from the repository root.

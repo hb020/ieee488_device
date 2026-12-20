@@ -6,6 +6,8 @@ import socket
 import struct
 from dataclasses import dataclass
 
+from visatest_outcomes import IncompleteTest
+
 
 logger = logging.getLogger(__name__)
 
@@ -76,10 +78,6 @@ class Vxi11Error(Exception):
         super().__init__(f"{operation} returned VXI-11 error {error}")
         self.operation = operation
         self.error = error
-
-
-class IncompleteCheck(Exception):
-    """A case lacks the setup or evidence required for a verdict."""
 
 
 class XdrWriter:
@@ -502,3 +500,31 @@ def fixture_id(address: str) -> bytes:
     # The fixture reports its own primary[.secondary] in the serial-number field.
     serial = ".".join(str(int(part)) for part in address.split(","))
     return f"Bateau,ieee488_device,{serial},1.0\r\n".encode("ascii")
+
+
+def require_fixture(core: Vxi11Core, lid: int, address: str) -> None:
+    """Confirm an IEEE-488 address is running this repository's fixture firmware."""
+    for data in (b"EOS\n", b"*IDN?\n"):
+        error, size = core.device_write(lid, data, end=True, io_timeout_ms=_transfer_timeout_ms(len(data)))
+        if error == 15:
+            raise IncompleteTest(
+                f"{address}: fixture did not acknowledge preflight; connect an ieee488_device firmware fixture"
+            )
+        if error:
+            raise Vxi11Error("write fixture preflight", error)
+        if size != len(data):
+            raise AssertionError(f"{address}: fixture preflight wrote {size}/{len(data)} bytes")
+    error, reason, data = core.device_read(lid, 256, io_timeout_ms=DEFAULT_TIMEOUT_MS)
+    if error == 15:
+        raise IncompleteTest(
+            f"{address}: no ieee488_device firmware fixture responded to *IDN?; connect one at this address"
+        )
+    if error:
+        raise Vxi11Error("read fixture identity", error)
+    expected = fixture_id(address)
+    if data != expected:
+        raise IncompleteTest(
+            f"{address}: expected ieee488_device firmware fixture identity {expected!r}, got {data!r}"
+        )
+    if reason != READ_END:
+        raise AssertionError(f"{address}: fixture identity ended with reason {reason:#x}, expected {READ_END:#x}")

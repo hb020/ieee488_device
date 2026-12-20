@@ -7,7 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "visatest"))
 
 import gateway_control as control
 from gateway_p1_common import BenchUnsafe, P1Bench
-from gateway_rawrpc import DOCMD_BUS_STATUS, DOCMD_REN_CONTROL, DOCMD_SEND_COMMAND, IncompleteCheck, Link, Vxi11Core
+from gateway_rawrpc import DOCMD_BUS_STATUS, DOCMD_REN_CONTROL, DOCMD_SEND_COMMAND, IncompleteTest, Link, Vxi11Core
 
 
 class ScriptedConsole:
@@ -113,7 +113,7 @@ class ControlTests(unittest.TestCase):
 
     def test_dead_negative_control_is_incomplete_not_silence_as_proof(self):
         windows = [[[], []], [["trigger"], []], [[], []]]
-        with self.assertRaisesRegex(IncompleteCheck, "console preflight"):
+        with self.assertRaisesRegex(IncompleteTest, "console preflight"):
             self.observe(14, False, windows)
         self.core.generic.assert_not_called()
 
@@ -136,7 +136,7 @@ class ControlTests(unittest.TestCase):
     def test_without_peers_still_checks_interface_replies_and_restores_bus(self):
         self.p.addresses = []
         self.p.consoles = {}
-        self.p.evidence = Mock(side_effect=IncompleteCheck("no trace"))
+        self.p.evidence = Mock(side_effect=IncompleteTest("no trace"))
         with patch.object(control.visadevice_base, "get_resource_manager") as get_rm, self.assertLogs(level="WARNING"):
             control.run_control(self.p)
         get_rm.assert_not_called()
@@ -163,7 +163,7 @@ class ControlTests(unittest.TestCase):
         def partial_observation(p, bus, console, proc, interface):
             self.assertIs(console("5"), stream)
             self.assertEqual((stream.baud_rate, stream.timeout), (115200, 200))
-            raise IncompleteCheck("remaining peers missing")
+            raise IncompleteTest("remaining peers missing")
 
         with patch.object(control.visadevice_base, "get_resource_manager", return_value=(rm, "py")) as get_rm, \
              patch.object(control, "_serial_effect", side_effect=partial_observation), \
