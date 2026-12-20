@@ -2,6 +2,7 @@ import logging
 
 import visadevice_base
 from visadevice_helpers import ieee488_device_longrd_query, str_diff
+from visatest_outcomes import IncompleteTest
 
 logger = logging.getLogger(__name__)
 
@@ -54,8 +55,7 @@ class visadevice_longrd(visadevice_base.visadevice_base):
             check_len = datalen
 
         if check_function is None:
-            # self.logger.warning(f"instrument nr {inst_nr}: idn \"{idn}\" is not supported for long read test")
-            return {}
+            raise IncompleteTest("use an ieee488_device fixture, HP 66332A, or HP859x for long reads")
         
         ret.update({"cmds_init": cmds_init, "cmd_read": cmd_read, "check_function": check_function, "check_len": check_len, "expected_reply": expected_reply})
         return ret

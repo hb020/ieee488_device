@@ -112,7 +112,7 @@ class visadevice_testsrq(visadevice_base.visadevice_base):
     def get_instrument_commands(self, inst_nr: int, idn: str, test: int) -> dict:
         cmds_init = []         # mandatory
         cmds_srq_enable = []
-        cmds_srq_provoke = ""  # mandatory, must be set for instruments that support SRQ, otherwise the test will be skipped for that instrument
+        cmds_srq_provoke = ""
         cmds_srq_disable = []
         cmds_clear = ["*CLS"]
         if self.resource_type in ["socket"]:
@@ -160,7 +160,8 @@ class visadevice_testsrq(visadevice_base.visadevice_base):
             cmds_srq_provoke = "SRQ"
             cmds_srq_disable = []
         if len(cmds_init) == 0 or len(cmds_srq_provoke) == 0:
-            # self.logger.warning(f"instrument nr {inst_nr}: idn \"{idn}\" is not supported for SRQ tests")
+            if test < 3:
+                raise IncompleteTest("use an instrument with a supported SRQ profile, such as an ieee488_device fixture")
             return {}
 
         return {"cmds_init": cmds_init, "cmds_srq_enable": cmds_srq_enable, "cmds_srq_provoke": cmds_srq_provoke, "cmds_srq_disable": cmds_srq_disable, "cmds_clear": cmds_clear}
@@ -336,7 +337,12 @@ class visadevice_testsrq(visadevice_base.visadevice_base):
             
             this_instrument_ok = True
             resource_name = context["resource_name"]
-            r, reason = self.open_instrument(inst_nr, test)
+            try:
+                r, reason = self.open_instrument(inst_nr, test)
+            except IncompleteTest as exc:
+                self.logger.warning(f"INCOMPLETE instrument {inst_nr} at {resource_name}: {exc}")
+                self.incomplete += 1
+                continue
             if r > 0:
                 self.logger.error(f"Failed to open {resource_name}: {reason}")
                 self.failed += 1

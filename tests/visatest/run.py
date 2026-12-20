@@ -214,6 +214,7 @@ def _main(cleanup: ExitStack):
     parser.add_argument("--gateway-evidence", metavar="JSON",
                         help=f"Supply a reviewed evidence manifest for tests {p1_tests}; missing evidence leaves a check INCOMPLETE.\n"
                              "Each entry needs a capture file, observation and verdict; partial transfers also need accepted_bytes.\n"
+                             "Partial counts and same-target order decoded from --logic-analyzer traces need no entry.\n"
                              f"  {control_test}: GPIB control commands/handshakes correlated with RPC requests and replies.\n"
                              f"  {interrupt_test}: physical SRQ edges and serial polls correlated with LAN callbacks.\n"
                              f"  {locking_test}: GPIB serialization, partial-write count and timeout-disable behavior or non-applicability.\n"
@@ -234,7 +235,9 @@ def _main(cleanup: ExitStack):
                         help=f"Trace the GPIB bus with a DSView logic analyzer (dsview-ctl) in tests {raw_tests}. Off by default.\n"
                              f"Saves one VCD per case of {p1_tests} and per bus phase of {p0_test}, for --gateway-evidence review.\n"
                              "Use 'manual' to start and set up DSView yourself, or 'auto' to let the suite do it.\n"
-                             "A trace that does not cover its operations leaves the check INCOMPLETE.")
+                             "A trace that does not cover its operations leaves the check INCOMPLETE.\n"
+                             "With sigrok-cli installed, the traces are decoded to check partial byte counts,\n"
+                             "serialization, serial polls and control sequences automatically.")
     parser.add_argument("--logic-analyzer-map", metavar="JSON",
                         help="Override the analyzer wiring with a JSON object mapping each of the 16 signals\n"
                              f"({', '.join(SIGNALS)}) to an analyzer channel.\n"

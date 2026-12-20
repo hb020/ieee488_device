@@ -9,6 +9,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "visatest"))
 
 from visadevice_base import IncompleteTest, visadevice_base
 from visadevice_delay import visadevice_delay
+from visadevice_end import visadevice_end
+from visadevice_longrd import visadevice_longrd
 from visadevice_longwr import visadevice_longwr
 from visadevice_protocol import require_fixture, visadevice_protocol
 from visadevice_remotelocal import visadevice_remotelocal
@@ -16,6 +18,47 @@ from visadevice_testsrq import visadevice_testsrq
 
 
 class IncompleteOutcomeTests(unittest.TestCase):
+    def test_end_condition_and_long_read_profiles_require_a_supported_instrument(self):
+        cases = (
+            (visadevice_end, 0, "HEWLETT-PACKARD,66332A", "EOS profile"),
+            *((visadevice_end, index, "Other,Instrument", "end-condition profile") for index in range(1, 4)),
+            (visadevice_longrd, 0, "Other,Instrument", "for long reads"),
+        )
+        for tester_type, index, identity, reason in cases:
+            with self.subTest(tester=tester_type.__name__, index=index):
+                tester = tester_type.__new__(tester_type)
+                tester._inst_contexts = {}
+                with self.assertRaisesRegex(IncompleteTest, reason):
+                    tester.get_instrument_commands(1, identity, index)
+
+    def test_individual_srq_marks_unsupported_instrument_incomplete_and_continues(self):
+        tester = visadevice_testsrq.__new__(visadevice_testsrq)
+        tester.resource_type = "gateway"
+        tester._inst_contexts = {
+            1: {"resource_name": "GPIB::5::INSTR", "inst": None, "opened": False},
+            2: {"resource_name": "GPIB::6::INSTR", "inst": None, "opened": False},
+        }
+        unsupported, supported = [Mock(spec=pyvisa.resources.GPIBInstrument) for _ in range(2)]
+        unsupported.query.return_value = "Other,Instrument"
+        supported.query.return_value = "Bateau,ieee488_device,6,1.0"
+        tester.rm = Mock()
+        tester.rm.open_resource.side_effect = [unsupported, supported]
+
+        with patch("visadevice_testsrq.sleep"), \
+                patch.object(visadevice_base, "prepare_instrument_context"), \
+                patch.object(tester, "_prepare_to_listen_for_srq", return_value=True), \
+                patch.object(tester, "_enable_listen_for_srq", return_value=True), \
+                patch.object(tester, "_emit_srq", return_value=True), \
+                patch.object(tester, "_wait_srq_for_instr", return_value=True), \
+                patch.object(tester, "_check_if_had_srq", return_value=(True, True, 1)), \
+                self.assertLogs("visadevice_testsrq", level="WARNING") as logs:
+            result = tester.run(0)
+
+        self.assertFalse(result)
+        self.assertEqual((tester.succeeded, tester.failed, tester.skipped, tester.incomplete), (1, 0, 0, 1))
+        self.assertIn("supported SRQ profile", logs.output[0])
+        unsupported.close.assert_called_once()
+
     def test_base_runner_counts_incomplete_without_counting_a_failure(self):
         tester = visadevice_base.__new__(visadevice_base)
         tester._inst_contexts = {1: {"address": "5", "resource_name": "GPIB::5::INSTR"}}

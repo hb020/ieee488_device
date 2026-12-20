@@ -7,6 +7,7 @@ from functools import cache, partial
 from pyvisa.errors import VisaIOError
 from pyvisa.resources import SerialInstrument
 
+from gateway_gpib_decode import DCL, GET as GET_CMD, GTL, LLO as LLO_CMD, SDC, UNL, UNT, GpibTrace, parse_address
 from gateway_p1_common import BenchUnsafe, P1Bench, require_error
 from gateway_rawrpc import (
     DOCMD_ATN_CONTROL, DOCMD_REN_CONTROL, IncompleteTest, READ_END, RpcError, Vxi11Error, bus_status, expect_docmd,
@@ -81,7 +82,38 @@ def _distinct(addresses):
         raise IncompleteTest("negative controls need distinct fixture addresses; list each peer with -a")
 
 
+def _sequence(trace: GpibTrace, proc: int, interface: bool, addresses: list[str]) -> None:
+    """The decoded interface messages of one _wire case match its VXI-11.2 mapping."""
+    commands = trace.commands()
+    listeners = {parse_address(a) for a in addresses}
+
+    def require(message: int, name: str, accept) -> None:
+        seen = [heard for code, heard in commands if code == message]
+        if not any(accept(heard) for heard in seen):
+            shown = "; ".join(sorted(str(sorted(heard)) for heard in seen)) or "none"
+            raise AssertionError(f"decoded trace has no matching {name} (listeners at each {name}: {shown})")
+
+    if interface and proc in (REMOTE, LOCAL):
+        extra = sorted({code for code, _ in commands} - {UNL, UNT})
+        if extra:
+            raise AssertionError(f"rejected interface request put interface messages {[hex(c) for c in extra]} on the bus")
+    elif interface and proc == CLEAR:
+        require(DCL, "DCL", lambda heard: True)
+    elif interface:
+        require(GET_CMD, "GET", lambda heard: heard == listeners)
+    elif proc == CLEAR:
+        require(SDC, "SDC", lambda heard: heard == listeners)
+    elif proc == TRIGGER:
+        require(GET_CMD, "GET", lambda heard: heard == listeners)
+    elif proc == REMOTE:
+        require(LLO_CMD, "LLO after addressing the device", lambda heard: listeners <= heard)
+    else:
+        require(GTL, "GTL", lambda heard: heard == listeners)
+
+
 def _wire(p, bus, proc, interface, key):
+    selected = p.addresses[:2] if interface and proc == TRIGGER else [] if interface else p.addresses[:1]
+    p.bus_check(f"{key}.sequence", lambda trace: _sequence(trace, proc, interface, selected))
     if interface:
         if proc == TRIGGER:
             send_interface_commands(p.core, bus, _listeners(p.addresses[:2]))

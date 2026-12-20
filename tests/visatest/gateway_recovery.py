@@ -9,6 +9,7 @@ from contextlib import closing, contextmanager
 from gateway_interrupt import _accept, _channel, _enable, _endpoint, _fixtures, _level, _poll, _raise, expect_stream_closed
 from gateway_tshark import Trace, flow
 from gateway_locking import LOCK_AWARE, _lock_request, _lock_response, _not_early, cleared_peer, partial_read_timeout
+from gateway_gpib_decode import accepted_read, accepted_write
 from gateway_p1_common import P1Bench, require_error
 from gateway_rawrpc import (
     DOCMD_BUS_STATUS, DOCMD_SEND_COMMAND, VXI11_ASYNC_PROGRAM, VXI11_CORE_PROGRAM, IncompleteTest, RpcAcceptError, RpcClient,
@@ -134,8 +135,11 @@ def _abort_operation(p: P1Bench, writing: bool) -> None:
             require_error(error, 23, "original transfer")
             if not 0 < count < total:
                 raise IncompleteTest("no partial transfer remained at abort; gate the peer at a byte boundary")
-            kind = "write" if writing else "read"
-            p.partial(f"partial-abort-{kind}", count)
+            if writing:
+                p.partial("partial-abort-write", count,
+                          count=lambda trace: accepted_write(trace, address, payload, lead=b"RAW? "))
+            else:
+                p.partial("partial-abort-read", count, count=lambda trace: accepted_read(trace, address, expected))
 
 
 @contextmanager

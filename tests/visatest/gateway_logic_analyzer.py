@@ -13,6 +13,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from gateway_gpib_decode import sigrok_cli
 from gateway_rawrpc import IncompleteTest
 
 # Analyzer channel (not connector pin) for each IEEE-488 signal, as wired on the reference bench.
@@ -85,6 +86,7 @@ class Window:
     path: Path | None = None
     complete: bool = False
     reason: str = ""
+    samplerate: float | None = None
 
 
 def _ctl_executable() -> str:
@@ -205,6 +207,12 @@ class LogicAnalyzer:
                          {k: settings[k] for k in ("operation_mode", "channel_mode", "samplerate", "duration",
                                                    "vth", "threshold", "stop_option") if k in settings},
                          self.directory)
+        decoder = sigrok_cli()
+        if decoder:
+            self.logger.info("Logic analyzer: decoding GPIB traces with %s", decoder)
+        else:
+            self.logger.warning("Logic analyzer: sigrok-cli not found; checks that need a decoded GPIB trace "
+                                "stay INCOMPLETE (see README)")
 
     def _start(self) -> None:
         """Use a DSView that already serves the socket, or start a headless one."""
@@ -366,6 +374,7 @@ class LogicAnalyzer:
         if not ended_early:
             status = self.call("capture.stop", timeout=EXPORT_TIMEOUT_S)
         samples = int(status.get("samples") or 0)
+        record.samplerate = status.get("samplerate")
         if status.get("error"):
             record.reason = f"capture failed: {status['error']}"
         elif not status.get("has_data") or not samples:

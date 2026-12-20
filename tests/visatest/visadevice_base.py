@@ -395,7 +395,8 @@ class visadevice_base(object):
         try:
             context = self.get_instrument_commands(inst_nr, idn, test)
         except IncompleteTest:
-            self.close_instrument(inst_nr)
+            # Test-specific cleanup needs a command profile, which was not installed.
+            visadevice_base.close_instrument(self, inst_nr)
             raise
 
         if len(context) == 0 or "cmds_init" not in context or len(context["cmds_init"]) == 0:

@@ -7,6 +7,7 @@ from collections.abc import Iterator
 from contextlib import closing, contextmanager
 
 from gateway_control import restore_idle_bus
+from gateway_gpib_decode import accepted_read, accepted_write, serialized_reads
 from gateway_p1_common import BenchUnsafe, P1Bench, require_error
 from gateway_tshark import flow
 from gateway_rawrpc import (
@@ -166,6 +167,8 @@ def _overlap(p: P1Bench) -> None:
             stream = bytes((37 * i + 11) & 255 for i in range(30)) + b"\r\n"
             if sorted(records) != [(1, stream[:16]), (5, stream[16:])]:
                 raise AssertionError(f"Overlapping reads did not return two intact serialized blocks: {records!r}")
+            address = p.addresses[0]
+            p.bus_check("same-target-order", lambda trace: serialized_reads(trace, address, stream, [16, 16]))
 
 
 def _cross_server(p: P1Bench) -> None:
@@ -226,7 +229,8 @@ def _io_timeout(p: P1Bench, mode: str) -> None:
             if not count:
                 raise IncompleteTest("no write bytes arrived before timeout; stage a byte, then gate the next byte "
                                       "past the timeout")
-            p.partial("partial-timeout-write", count)
+            address = p.addresses[0]
+            p.partial("partial-timeout-write", count, count=lambda trace: accepted_write(trace, address, payload))
 
 
 def partial_read_timeout(p: P1Bench) -> None:
@@ -247,7 +251,8 @@ def partial_read_timeout(p: P1Bench) -> None:
             raise AssertionError(f"Partial read timeout reason {reason}, unexpected data {data!r}")
         if not data:
             raise IncompleteTest("no read prefix arrived before timeout; stage a prefix, then gate the peer")
-        p.partial("partial-timeout-read", len(data))
+        address = p.addresses[0]
+        p.partial("partial-timeout-read", len(data), count=lambda trace: accepted_read(trace, address, stream))
 
 
 def run_locking(p: P1Bench) -> None:
@@ -264,8 +269,9 @@ def run_locking(p: P1Bench) -> None:
     p.case("B.2.4 concurrent same-target I/O", lambda: _overlap(p))
     for mode in ("read", "stalled write", "progressing write"):
         p.case(f"B.4.2/B.6.19/27 {mode} timeout lower bound", lambda mode=mode: _io_timeout(p, mode))
+    order = "Correlate overlapping same-target I/O on independent cores with noninterleaved bus actions"
     p.case("B.2.4 same-target serialization", lambda: p.evidence(
-        "same-target-order", "Correlate overlapping same-target I/O on independent cores with noninterleaved bus actions"))
+        "same-target-order", order, measured=p.bus_result("same-target-order", order)), bus=False)
     if p.peer_server:
         p.case("B.4.1 multiple servers", lambda: _cross_server(p))
     else:

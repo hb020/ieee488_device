@@ -174,6 +174,18 @@ class ControlTests(unittest.TestCase):
         stream.__exit__.assert_called_once()
         rm.close.assert_called_once()
 
+    def test_decoded_sequences_need_the_mapped_command_for_the_selected_listeners(self):
+        from test_gateway_logic_analyzer import trace
+        control._sequence(trace("/3f", "/25", "/04", "/3f"), control.CLEAR, False, ["5"])
+        control._sequence(trace("/3f", "/5f"), control.LOCAL, True, [])
+        for commands, proc, interface, message in (
+            (("/3f", "/25", "/26", "/04"), control.CLEAR, False, r"SDC \(listeners at each SDC: \[\(5, None\), \(6"),
+            (("/3f", "/25", "/3f"), control.REMOTE, False, "no matching LLO"),
+            (("/3f", "/5f", "/25"), control.REMOTE, True, "0x25"),
+        ):
+            with self.subTest(message), self.assertRaisesRegex(AssertionError, message):
+                control._sequence(trace(*commands), proc, interface, ["5"])
+
     def test_uncertain_bus_restoration_stops_group_and_releases_link(self):
         def docmd(lid, cmd, data, size):
             if cmd == DOCMD_REN_CONTROL:

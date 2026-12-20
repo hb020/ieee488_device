@@ -7,9 +7,13 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from gateway_logic_analyzer import LogicAnalyzer
+from gateway_gpib_decode import GpibTrace, decode
+from gateway_logic_analyzer import LogicAnalyzer, Window
 from gateway_rawrpc import DEFAULT_TIMEOUT_MS, IncompleteTest, Link, RpcError, Vxi11Core, Vxi11Error
 from gateway_tshark import Capture
+
+
+BusCheck = Callable[[GpibTrace], None]
 
 
 class BenchUnsafe(Exception):
@@ -45,6 +49,10 @@ class P1Bench:
         self.tshark: Capture | None = None
         self.logic: LogicAnalyzer | None = None
         self.logger = logging.getLogger("gateway_rawrpc")
+        self.decoder: Callable[[Path, float | None], GpibTrace] = decode
+        self._window_checks: list[tuple[str, BusCheck]] | None = None  # None outside a capture window
+        self._after: list[Callable[[], None]] = []
+        self._bus: dict[str, BaseException | None] = {}
         self._evidence_dir = Path(".")
         self._observations = {}
         if evidence_file is not None:
@@ -93,24 +101,102 @@ class P1Bench:
             raise ValueError(f"{key}: review verdict must be pass or fail")
         self.logger.info(f"REVIEWED {key}: {obs['observation']} ({capture})")
 
-    def partial(self, key: str, actual: int) -> None:
+    def bus_check(self, key: str, check: BusCheck) -> None:
+        """Run `check` on the decoded GPIB trace once the current case's capture is saved.
+
+        Without a capture window (no --logic-analyzer, or a case with bus=False) there is no result.
+        A failing check fails the case that registered it.
+        """
+        self._bus.pop(key, None)
+        if self._window_checks is not None:
+            self._window_checks.append((key, check))
+
+    def bus_result(self, key: str, description: str) -> Callable[[], None]:
+        """A `measured` callback for evidence(): the outcome of an earlier bus_check."""
+        def measured() -> None:
+            if key not in self._bus:
+                raise IncompleteTest("needs a decoded GPIB trace (--logic-analyzer with sigrok-cli installed); or add "
+                                     f"a reviewed --gateway-evidence entry: {description}")
+            outcome = self._bus[key]
+            if isinstance(outcome, IncompleteTest):
+                raise IncompleteTest(f"{outcome}; or add a reviewed --gateway-evidence entry: {description}")
+            if outcome is not None:
+                raise outcome
+        return measured
+
+    def partial(self, key: str, actual: int, count: Callable[[GpibTrace], int] | None = None) -> None:
+        """Compare an RPC's partial byte count with the bytes accepted on the bus.
+
+        `count` reads them from the decoded trace; otherwise a reviewed accepted_bytes entry is needed.
+        """
         self.logger.info(f"{key}: RPC returned {actual:d} bytes")
-        self.evidence(key, f"count accepted GPIB bytes and set accepted_bytes={actual} in the reviewed entry")
-        observed = self._observations[key].get("accepted_bytes")
-        if type(observed) is not int or observed < 0:
-            raise ValueError(f"{key}: supply the independent capture count in accepted_bytes")
-        if observed != actual:
-            raise AssertionError(f"{key}: trace records {observed} accepted bytes, RPC returned {actual}")
+        description = f"count accepted GPIB bytes and set accepted_bytes={actual} in the reviewed entry"
+        if count is not None:
+            def compare(trace: GpibTrace) -> None:
+                observed = count(trace)
+                self.logger.info(f"{key}: decoded trace shows {observed:d} accepted bytes")
+                if observed != actual:
+                    raise AssertionError(f"{key}: trace records {observed} accepted bytes, RPC returned {actual}")
+            self.bus_check(key, compare)
+
+        def resolve() -> None:
+            self.evidence(key, description, measured=self.bus_result(key, description) if count else None)
+            obs = self._observations.get(key)
+            if obs is None:
+                return
+            observed = obs.get("accepted_bytes")
+            if type(observed) is not int or observed < 0:
+                raise ValueError(f"{key}: supply the independent capture count in accepted_bytes")
+            if observed != actual:
+                raise AssertionError(f"{key}: trace records {observed} accepted bytes, RPC returned {actual}")
+
+        if self._window_checks is not None:
+            self._after.append(resolve)
+        else:
+            resolve()
+
+    def _decoded_checks(self, window: Window, checks: list[tuple[str, BusCheck]]) -> None:
+        if not checks:
+            return
+        try:
+            trace = self.decoder(window.path, window.samplerate)
+        except IncompleteTest as exc:
+            self.logger.info(f"GPIB decode: {exc}")
+            self._bus.update((key, exc) for key, _ in checks)
+            return
+        failure = None
+        for key, check in checks:
+            try:
+                check(trace)
+            except (AssertionError, IncompleteTest) as exc:
+                self._bus[key] = exc
+                if isinstance(exc, AssertionError):
+                    failure = failure or exc
+                else:
+                    self.logger.info(f"{key}: {exc}")
+            else:
+                self._bus[key] = None
+                self.logger.info(f"DECODED {key}: confirmed by {window.path}")
+        if failure is not None:
+            raise failure
 
     def case(self, name: str, check: Callable[[], None], *, bus: bool = True) -> None:
         """Run one check; with --logic-analyzer, a case that drives the bus gets its own trace window."""
+        self._after = []
         try:
             if bus and self.logic is not None:
-                with self.logic.window(name) as window:
-                    check()
+                self._window_checks = []
+                try:
+                    with self.logic.window(name) as window:
+                        check()
+                finally:
+                    checks, self._window_checks = self._window_checks, None
                 self.logic.require(window)
+                self._decoded_checks(window, checks)
             else:
                 check()
+            for resolve in self._after:
+                resolve()
         except IncompleteTest as exc:
             self.report.incomplete += 1
             self.logger.warning(f"INCOMPLETE {name}: {exc}")

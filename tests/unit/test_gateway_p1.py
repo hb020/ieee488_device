@@ -10,7 +10,7 @@ import unittest
 from contextlib import ExitStack, nullcontext, redirect_stdout
 from io import StringIO
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "visatest"))
 
@@ -189,7 +189,7 @@ class LockRecoveryTests(unittest.TestCase):
                         p.partial.assert_not_called()
                     else:
                         _abort_operation(p, writing=True)
-                        p.partial.assert_called_once_with("partial-abort-write", 4)
+                        p.partial.assert_called_once_with("partial-abort-write", 4, count=ANY)
 
 
 class SelectionTests(unittest.TestCase):

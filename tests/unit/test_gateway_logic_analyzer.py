@@ -4,10 +4,14 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "visatest"))
 
+from gateway_gpib_decode import (
+    GpibTrace, accepted_read, accepted_write, decode, parse, serialized_reads, sigrok_cli,
+)
 from gateway_logic_analyzer import DEFAULT_CHANNELS, SIGNALS, LogicAnalyzer, LogicAnalyzerError, load_channel_map
 from gateway_p1_common import P1Bench
 from gateway_rawrpc import IncompleteTest
@@ -261,6 +265,168 @@ class AnalyzerTests(unittest.TestCase):
         bench.case("uncovered failure", fail)
         self.assertEqual((bench.report.passed, bench.report.incomplete, bench.report.failed), (1, 1, 1))
         self.assertEqual(len(self.analyzer.windows), 3)
+
+
+def sigrok_output(*items):
+    """sigrok-cli ieee488 annotations: "/xx" is an ATN byte, a trailing "!" adds an EOI span."""
+    lines = []
+    for n, item in enumerate(items):
+        start = 100 * n
+        lines.append(f"{start}-{start + 50} ieee488-1: {item.rstrip('!')}")
+        if item.endswith("!"):
+            lines.append(f"{start - 5}-{start + 50} ieee488-1: EOI")
+    return "\n".join(lines) + "\n"
+
+
+def trace(*items):
+    return GpibTrace(Path("t.vcd"), parse(sigrok_output(*items)))
+
+
+def handshake_vcd(path, frames):
+    """A 1 ns VCD of (atn, eoi, byte) frames on the reference wiring, sampled at 20 MHz like DSView exports."""
+    ids = {name: chr(33 + i) for i, name in enumerate(SIGNALS)}
+    lines = ["$timescale 1 ns $end", "$scope module top $end"]
+    lines += [f"$var wire 1 {ids[name]} {name} $end" for name in SIGNALS]
+    lines += ["$upscope $end", "$enddefinitions $end"]
+    t = 0
+
+    def change(**levels):
+        nonlocal t
+        lines.append(f"#{t}")
+        lines.extend(f"{level}{ids[name]}" for name, level in levels.items())
+        t += 1000
+
+    change(**{name: 1 for name in SIGNALS})
+    for atn, eoi, value in frames:
+        dio = {f"DIO{bit + 1}": 0 if value >> bit & 1 else 1 for bit in range(8)}
+        change(ATN=0 if atn else 1, EOI=0 if eoi else 1, NDAC=0, **dio)
+        change(DAV=0)
+        change(NDAC=1, NRFD=0)
+        change(DAV=1)
+        change(NRFD=1, EOI=1)
+    change(ATN=1)
+    path.write_text("\n".join(lines) + "\n")
+
+
+class GpibDecodeTests(unittest.TestCase):
+    def test_decode_downsamples_to_the_capture_rate_and_tracks_addressing(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "t.vcd"
+            path.write_text("$timescale 1 ns $end\n$enddefinitions $end\n")
+            calls = []
+
+            def runner(args, **kwargs):
+                calls.append(args)
+                return subprocess.CompletedProcess(args, 0, sigrok_output(
+                    "/3f", "/40", "/25", "52", "41", "57", "3f", "20!", "/3f", "/5f",  # write "RAW? " to 5
+                    "/18", "/45", "41!", "/19", "/5f",  # serial poll of 5: RQS and MAV
+                    "/3f", "/40", "/25", "/68", "04", "/3f"))  # data to 5,8 only
+            result = decode(path, 20e6, executable="sigrok-cli", runner=runner)
+        self.assertIn("vcd:downsample=50:skip=0", calls[0])
+        self.assertIn("ieee488:dio1=DIO1", calls[0][calls[0].index("-P") + 1])
+        self.assertEqual(bytes(b.value for b in result.sent_to("5")), b"RAW? ")
+        self.assertTrue(result.sent_to("5")[-1].eoi)
+        self.assertEqual(result.polls(), [((5, None), 0x41)])
+        self.assertEqual(bytes(b.value for b in result.sent_to("5,8")), b"\x04")
+        self.assertEqual(result.commands()[-1], (0x3f, frozenset()))
+
+    def test_missing_tool_or_failed_decode_leaves_checks_incomplete(self):
+        failed = lambda args, **kw: subprocess.CompletedProcess(args, 1, "", "vcd: parse error")
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "t.vcd"
+            path.write_text("")
+            with self.assertRaisesRegex(IncompleteTest, "parse error"):
+                decode(path, 20e6, executable="sigrok-cli", runner=failed)
+            with unittest.mock.patch("gateway_gpib_decode.sigrok_cli", return_value=None), \
+                    self.assertRaisesRegex(IncompleteTest, "sigrok-cli not found"):
+                decode(path, 20e6)
+
+    def test_partial_counts_come_from_accepted_bus_bytes(self):
+        write = trace("/3f", "/40", "/25", "52", "41", "57", "3f", "20", "00", "01", "02")
+        self.assertEqual(accepted_write(write, "5", b"RAW? " + bytes(range(96))), 8)
+        self.assertEqual(accepted_write(write, "5", bytes(range(96)), lead=b"RAW? "), 3)
+        with self.assertRaisesRegex(AssertionError, "EOI"):
+            accepted_write(trace("/3f", "/25", "52", "41", "57", "3f", "20", "00!"), "5", b"RAW? " + bytes(range(96)))
+        with self.assertRaisesRegex(AssertionError, "no b'RAW"):
+            accepted_write(trace("/25", "00"), "5", bytes(range(9)), lead=b"RAW? ")
+        read = trace("/3f", "/20", "/45", "0b", "30")
+        self.assertEqual(accepted_read(read, "5", bytes([0x0b, 0x30, 0x55])), 2)
+        with self.assertRaisesRegex(AssertionError, "not a prefix"):
+            accepted_read(read, "5", b"\x0b\x31")
+
+    def test_overlapping_reads_may_only_be_split_between_reads(self):
+        reads = ("/20", "/45", "00", "01", "/5f", "/20", "/45", "02", "03!")
+        serialized_reads(trace(*reads), "5", bytes(range(4)), [2, 2])
+        with self.assertRaisesRegex(AssertionError, "before byte 2"):
+            serialized_reads(trace(*reads), "5", bytes(range(4)), [1, 3])
+        with self.assertRaisesRegex(AssertionError, "expected"):
+            serialized_reads(trace(*reads), "5", bytes(range(5)), [2, 3])
+
+    @unittest.skipUnless(sigrok_cli(), "sigrok-cli is not installed")
+    def test_real_sigrok_cli_decodes_a_dsview_style_vcd(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "t.vcd"
+            handshake_vcd(path, [(True, False, 0x3F), (True, False, 0x25), (False, False, 0x41),
+                                 (False, True, 0x0A), (True, False, 0x18), (True, False, 0x45),
+                                 (False, True, 0x50), (True, False, 0x19)])
+            result = decode(path, 20e6)
+        self.assertEqual([(b.value, b.atn, b.eoi) for b in result.raw][:4],
+                         [(0x3F, True, False), (0x25, True, False), (0x41, False, False), (0x0A, False, True)])
+        self.assertEqual(bytes(b.value for b in result.sent_to("5")), b"A\n")
+        self.assertEqual(result.polls(), [((5, None), 0x50)])
+
+
+class DecodedBenchTests(unittest.TestCase):
+    """Bus checks registered in a case run on its decoded trace after the capture is saved."""
+
+    def setUp(self):
+        directory = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, directory)
+        analyzer = LogicAnalyzer(directory, dict(DEFAULT_CHANNELS), runner=FakeDSView(), executable="x", arm_delay=0)
+        analyzer.group = 25
+        self.bench = P1Bench(None, "gw", "gpib0", ["5"], None, {})
+        self.bench.logic = analyzer
+        self.decoded = trace("/3f", "/40", "/25", "52", "41", "57")
+        self.bench.decoder = lambda path, rate: self.decoded
+
+    def outcomes(self):
+        r = self.bench.report
+        return r.passed, r.failed, r.incomplete
+
+    def run_partial(self, actual):
+        count = lambda t: accepted_write(t, "5", b"RAW? ")
+        with self.assertLogs("gateway_rawrpc", level="INFO") as logs:
+            self.bench.case("partial", lambda: self.bench.partial("partial-timeout-write", actual, count=count))
+        return "\n".join(logs.output)
+
+    def test_decoded_count_completes_a_partial_without_a_manifest_entry(self):
+        self.assertIn("decoded trace shows 3 accepted bytes", self.run_partial(3))
+        self.assertEqual(self.outcomes(), (1, 0, 0))
+        self.assertIn("trace records 3 accepted bytes, RPC returned 4", self.run_partial(4))
+        self.assertEqual(self.outcomes(), (1, 1, 0))
+
+    def test_without_a_decoded_trace_the_partial_and_later_evidence_stay_incomplete(self):
+        def missing(path, rate):
+            raise IncompleteTest("sigrok-cli not found")
+        self.bench.decoder = missing
+        self.assertIn("sigrok-cli not found", self.run_partial(3))
+        self.bench.logic = None
+        self.assertIn("needs a decoded GPIB trace", self.run_partial(3))
+        self.assertEqual(self.outcomes(), (0, 0, 2))
+
+    def test_a_later_evidence_case_uses_the_decoded_result(self):
+        self.decoded = trace("/3f", "/20", "/45", "52", "41", "57!")
+        order = lambda: self.bench.evidence("same-target-order", "review",
+                                            measured=self.bench.bus_result("same-target-order", "review"))
+        with self.assertLogs("gateway_rawrpc", level="INFO"):
+            self.bench.case("reads", lambda: self.bench.bus_check(
+                "same-target-order", lambda t: serialized_reads(t, "5", b"RAW", [3])))
+            self.bench.case("order", order, bus=False)
+            self.bench.case("bad reads", lambda: self.bench.bus_check(
+                "same-target-order", lambda t: serialized_reads(t, "5", b"RAX", [3])))
+            self.bench.case("order", order, bus=False)
+        self.assertEqual(self.outcomes(), (2, 2, 0))
+        self.assertEqual(len(self.bench.logic.windows), 2)
 
 
 if __name__ == "__main__":

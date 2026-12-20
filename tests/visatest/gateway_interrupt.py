@@ -9,6 +9,7 @@ import time
 from collections import Counter
 from contextlib import ExitStack, contextmanager, nullcontext
 
+from gateway_gpib_decode import GpibTrace, parse_address
 from gateway_p1_common import BenchUnsafe, P1Bench, require_error
 from gateway_rawrpc import (
     IncompleteTest, READ_CHR, READ_END, RpcError, Vxi11Error, XdrReader, bus_status, expect_read, fixture_id, write_all,
@@ -325,6 +326,19 @@ def _serial_poll(p):
             _level(core, interface, 0)
             _poll(core, lid, 0x01)
         _poll(core, lid, 0)
+    p.bus_check("interrupt.serial_poll_sequence", lambda trace: _poll_sequence(trace, address))
+
+
+def _poll_sequence(trace: GpibTrace, address: str) -> None:
+    """Every poll addresses the device, RQS is acknowledged, and interface error 8 polls nothing."""
+    device = parse_address(address)
+    expected = [(device, status) for status in (0x00, 0x41, 0x01, 0x00)]
+    polls = trace.polls()
+    if polls != expected:
+        def name(talker):
+            return "?" if talker is None else ",".join(str(part) for part in talker if part is not None)
+        shown = ", ".join(f"{name(talker)}: {status:02x}" for talker, status in polls)
+        raise AssertionError(f"decoded serial polls are [{shown}], expected {address}: 00, 41, 01, 00")
 
 
 def _gates(p):
@@ -444,7 +458,14 @@ def run_interrupt(p: P1Bench, hp_peer: tuple[str, bytes] | None = None) -> None:
     p.case("VXI-11.2 B.4.13–15 TCP SRQ enable/channel gates and exact handles", lambda: _gates(p))
     p.case("VXI-11 B.6.110–111/VXI-11.2 B.4.13–16 two requesters and per-link counts", lambda: _overlap(p, hp_peer))
     p.case("VXI-11 B.3.1/B.6.86 optional UDP interrupt transport", lambda: _udp(p))
-    p.case("IEEE 488.2 §16.2.18 serial-poll and SRQ physical correlation", lambda: p.evidence(
-        "interrupt.serial_poll_trace", "Correlate callback capture with SRQ edges (including overlap), "
-        "addressed READ STATUS BYTE sequence, RQS acknowledgement, and no poll on interface error 8.",
-    ))
+    def correlation():
+        try:
+            p.bus_result("interrupt.serial_poll_sequence", "")()
+        except (AssertionError, IncompleteTest):
+            polls = ("addressed READ STATUS BYTE sequence, RQS acknowledgement, and no poll on interface error 8")
+        else:
+            polls = "(the poll sequence itself was confirmed from the decoded GPIB trace)"
+        p.evidence("interrupt.serial_poll_trace",
+                   f"Correlate callback capture with SRQ edges (including overlap), {polls}.")
+
+    p.case("IEEE 488.2 §16.2.18 serial-poll and SRQ physical correlation", correlation, bus=False)

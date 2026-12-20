@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "visatest"))
 
 import gateway_interrupt as intr
 from gateway_rawrpc import DOCMD_BUS_STATUS, IncompleteTest, Link
+from test_gateway_logic_analyzer import trace
 
 
 class Bench:
@@ -32,13 +33,22 @@ class Bench:
         self.output = {}
         self.active_links = set()
         self.keys = []
+        self.bus_checks = {}
         self.fault = None
 
-    def case(self, name, op):
+    def case(self, name, op, bus=True):
         op()
 
     def evidence(self, key, description):
         self.keys.append(key)
+
+    def bus_check(self, key, check):
+        self.bus_checks[key] = check
+
+    def bus_result(self, key, description):
+        def measured():
+            raise IncompleteTest("not decoded")
+        return measured
 
     @contextmanager
     def peer(self, address):
@@ -164,6 +174,11 @@ class InterruptTests(unittest.TestCase):
         intr.run_interrupt(bench)
         self.assertEqual(bench.keys, ["interrupt.serial_poll_trace"])
         self.assert_restored(bench)
+        check = bench.bus_checks["interrupt.serial_poll_sequence"]
+        poll = lambda status: ("/18", "/45", f"{status:02x}!", "/19", "/5f")
+        check(trace(*poll(0), *poll(0x41), *poll(1), *poll(0)))
+        with self.assertRaisesRegex(AssertionError, r"\[5: 00, 5: 41, 5: 41, 5: 01, 5: 00\]"):  # interface error 8 also polled
+            check(trace(*poll(0), *poll(0x41), *poll(0x41), *poll(1), *poll(0)))
 
     def test_optional_udp_rejection_does_not_need_a_requester(self):
         bench = Bench(udp=False)

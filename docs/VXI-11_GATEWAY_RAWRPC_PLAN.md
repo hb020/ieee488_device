@@ -136,8 +136,14 @@ of 27. A trace that ended before its operations finished leaves the check
 `INCOMPLETE`. Installation, wiring, the channel-map override and which checks
 need a trace are in the README section
 [GPIB bus traces with a logic analyzer](../README.md#gpib-bus-traces-with-a-logic-analyzer).
-The VCDs are acquisitions to review and cite in the evidence manifest, not
-automatic verdicts.
+With [sigrok-cli](../README.md#decoding-traces-with-sigrok-cli) installed,
+the suite decodes the VCD of each case that has bus checks, after its capture
+is saved: the four partial byte counts and `same-target-order` are then
+measured, so their manifest entries are optional; the 23 control sequences
+and the 24 serial-poll sequence are checked, but their `control.*` and
+`interrupt.serial_poll_trace` entries stay required for the LAN and SRQ
+correlation the decoder can't show. A decoded mismatch fails the case. Other
+VCDs are acquisitions to review and cite in the evidence manifest.
 
 Capture results never substitute for physical evidence. Missing or ambiguous
 wire observations cannot pass a check; a matching reviewed manifest can
@@ -172,8 +178,8 @@ observations and counts, never these example values):
 }
 ```
 
-For partial-count cases the observed number is compared to the RPC count or
-payload length; a `pass` label alone is insufficient. Report verified live
+For partial-count cases the observed number (from the manifest, or decoded from
+the trace) is compared to the RPC count or payload length; a `pass` label alone is insufficient. Report verified live
 results separately from `python3 -m unittest discover -s tests/unit`.
 
 ## Restart sequence

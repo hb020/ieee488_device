@@ -4,6 +4,7 @@ import pyvisa.constants
 from visadevice_helpers import ieee488_device_longrd_query, str_diff
 
 import visadevice_base
+from visatest_outcomes import IncompleteTest
 
 logger = logging.getLogger(__name__)
 
@@ -233,7 +234,7 @@ class visadevice_end(visadevice_base.visadevice_base):
     def get_instrument_commands(self, inst_nr: int, idn: str, test: int) -> dict:
         ret = super().get_instrument_commands(inst_nr, idn, test)
         cmds_init = ret["cmds_init"][:]  # make a copy of the list, so that I only overwrite the commands I want to change, and keep the rest of the commands from the base class
-        cmd_goto_eos = ""  # leave empty for instruments that do not support EOS, so that the test will be skipped for those instruments
+        cmd_goto_eos = ""
         cmd_goto_eoi = ""  # may be empty. EOI tests will always be done.
         cmd_test = ""
         expected_reply = ""  # can be shorter than the real reply, in which case the test will check that the reply starts with the expected reply and ends with a comma, to indicate that the reply is longer than the expected reply.
@@ -288,14 +289,10 @@ class visadevice_end(visadevice_base.visadevice_base):
             cmd_test = "*IDN?"
             expected_reply = "Rigol Technologies,DG992,"
 
-        if test == 0 and (len(cmd_test) == 0 or len(cmd_goto_eos) == 0):
-            # no EOS command?
-            # hislip does not support EOS control
-            # self.logger.warning(f"instrument nr {inst_nr}: idn \"{idn}\" is not supported for EOS test")
-            return {}
-        if len(cmd_test) == 0:
-            # self.logger.warning(f"instrument nr {inst_nr}: idn \"{idn}\" is not supported for end condition tests")
-            return {}
+        if test == 0 and (not cmd_test or not cmd_goto_eos):
+            raise IncompleteTest("use an instrument with a supported EOS profile, such as an ieee488_device fixture")
+        if not cmd_test:
+            raise IncompleteTest("use an instrument with a supported end-condition profile, such as an ieee488_device fixture")
         ret.update({
                     "cmds_init": cmds_init, 
                     "cmd_goto_eos": cmd_goto_eos, 

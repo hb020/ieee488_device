@@ -343,6 +343,7 @@ options:
   --gateway-evidence JSON
                         Supply a reviewed evidence manifest for tests 23–26; missing evidence leaves a check INCOMPLETE.
                         Each entry needs a capture file, observation and verdict; partial transfers also need accepted_bytes.
+                        Partial counts and same-target order decoded from --logic-analyzer traces need no entry.
                           23: GPIB control commands/handshakes correlated with RPC requests and replies.
                           24: physical SRQ edges and serial polls correlated with LAN callbacks.
                           25: GPIB serialization, partial-write count and timeout-disable behavior or non-applicability.
@@ -364,6 +365,8 @@ options:
                         Saves one VCD per case of 23–26 and per bus phase of 27, for --gateway-evidence review.
                         Choose manual to start and set up DSView yourself, or auto to let the suite do it.
                         A trace that does not cover its operations leaves the check INCOMPLETE.
+                        With sigrok-cli installed, the traces are decoded to check partial byte counts,
+                        serialization, serial polls and control sequences automatically.
                         auto: the suite starts a headless DSView if none is running, selects the first analyzer,
                         sets stream mode, 16 channels, up to 20 MHz, at least 60 s and a 1.4 V threshold,
                         and quits DSView at the end if it started it.
@@ -388,7 +391,7 @@ Using `-o` overwrites an existing log file rather than appending to it.
 
 | Outcome | Meaning |
 | --- | --- |
-| **Skipped (`SKIPPED`)** | The check was deliberately left out because it is not supported or enabled for this setup, for example because local protocol tests were not enabled or the selected resource type does not support the check. It provides no pass evidence. |
+| **Skipped (`SKIPPED`)** | The check does not apply to the selected resource type, for example SRQ over a raw socket. It provides no pass evidence. |
 | **Succeeded (`OK` / `PASS`)** | The exercised checks passed and any required evidence was available. |
 | **Failed (`FAIL` / `FAILED`)** | A check found an unexpected result, or an execution/cleanup error prevented successful completion. Investigate the reported error. |
 | **Incomplete (`INCOMPLETE`)** | A required check could not be decided because setup or evidence was missing, for example a second fixture or a reviewed bus trace. Supply what the message requests; this is not a pass. |
@@ -396,6 +399,8 @@ Using `-o` overwrites an existing log file rather than appending to it.
 Skipped checks do not make the run unsuccessful, but reduce its coverage.
 Incomplete checks prevent a full pass; unlike failed checks, they do not
 establish that the tested behavior was wrong.
+Tests 2–8 and 11 report `INCOMPLETE` for instruments without the required
+command profile. Use a supported instrument, such as an `ieee488_device` fixture.
 Tests 12–15 require an `ieee488_device` firmware fixture; if the fixture cannot
 be confirmed at the configured address, they report `INCOMPLETE`.
 Tests 9 and 10 require two distinct SRQ-capable instruments; with only one,
@@ -466,6 +471,9 @@ is not a pass. Add the missing setup or evidence below, then rerun the affected
 test. Reviewed observations can be supplied with `--gateway-evidence`; each
 entry needs a nonempty `capture`, `observation` and `verdict: "pass"`. Partial
 transfer entries also need `accepted_bytes` counted from GPIB handshakes.
+With `--logic-analyzer` and [sigrok-cli](#decoding-traces-with-sigrok-cli), the
+suite decodes the bus itself and the partial-transfer and `same-target-order`
+entries are no longer needed.
 If an analyzer window ends before its operations, increase its duration or use
 stream mode, then rerun; a VCD alone is not a reviewed evidence entry.
 
@@ -473,8 +481,8 @@ stream mode, then rerun; a VCD alone is not a reviewed evidence entry.
 | --- | --- |
 | **23 — Control** | List 2 distinct fixtures for clear and 3 for full trigger routing with `-a`. Map each required fixture to its own verbose serial console using `--gateway-console`. Review each bus/RPC trace against its request/XID and reply. |
 | **24 — Interrupts** | Add a second addressed requester for overlapping SRQ; use IPv4 and allow gateway-to-host callbacks. Review SRQ edges and serial-poll/RQS. TShark needs one unambiguous flow including its SYN. |
-| **25 — Ordering/timeouts** | Count partial-write handshakes in `accepted_bytes`; review overlapping calls and noninterleaved bus transfers. Stage a bounded timeout-disable stall/release or review why that facility is not applicable. |
-| **26 — Recovery** | Count partial-transfer handshakes. Gate the peer mid-transfer and abort before the RPC timeout. For abort-reply order, capture at a gateway-side tap with `--tshark-gateway-side` or provide reviewed evidence. |
+| **25 — Ordering/timeouts** | Run with `--logic-analyzer` and sigrok-cli, or count partial-write handshakes in `accepted_bytes` and review overlapping calls and noninterleaved bus transfers. Stage a bounded timeout-disable stall/release or review why that facility is not applicable. |
+| **26 — Recovery** | Run with `--logic-analyzer` and sigrok-cli, or count partial-transfer handshakes. Gate the peer mid-transfer and abort before the RPC timeout. For abort-reply order, capture at a gateway-side tap with `--tshark-gateway-side` or provide reviewed evidence. |
 | **27 — P0** | Pass Control needs `--gateway-pass-control-address` for a separate, independently controlled peer. The over-limit probe needs `maxRecvSize` below the 1 MiB safety cap. |
 
 For optional LAN evidence, install Wireshark and select a capture interface
@@ -503,10 +511,10 @@ LAN and the bus side of the same run.
 
 | Test | Situation | What the bus trace must show |
 | --- | --- | --- |
-| **23 — Control** | Always for a full pass: every `control.*` evidence entry. | Device/interface clear, trigger, remote and local: the addressed command bytes (ATN asserted) and handshakes before the RPC reply; no bus action for a rejected interface call. |
-| **24 — Interrupts, SRQ** | Always for a full pass: `interrupt.serial_poll_trace`. | SRQ edges (also with two requesters), the addressed serial poll (SPE, talk address, status byte, SPD) and RQS acknowledgement; no poll for the rejected interface poll (error 8). |
-| **25 — Locking, ordering** | `same-target-order` and `partial-timeout-write`; `timeout-disable` only if the gateway has such a facility. | Noninterleaved bus transfers for overlapping same-target calls; the number of data bytes accepted (DAV/NRFD/NDAC handshakes) before the write timed out. |
-| **26 — Recovery** | `partial-timeout-read`, `partial-abort-read`, `partial-abort-write`; bus part of `abort-exclusions` and `device-io-errors` when staged. | Accepted data bytes before the timeout or abort, counted from handshakes, not copied from the RPC reply. `abort-reply-order` and `disconnect-channels` are LAN checks (TShark), not analyzer checks. |
+| **23 — Control** | Always for a full pass: every `control.*` evidence entry. The command sequence of each RPC is checked automatically when decoded. | Device/interface clear, trigger, remote and local: the addressed command bytes (ATN asserted) and handshakes before the RPC reply; no bus action for a rejected interface call. |
+| **24 — Interrupts, SRQ** | Always for a full pass: `interrupt.serial_poll_trace`. The poll sequence is checked automatically when decoded. | SRQ edges (also with two requesters), the addressed serial poll (SPE, talk address, status byte, SPD) and RQS acknowledgement; no poll for the rejected interface poll (error 8). |
+| **25 — Locking, ordering** | `same-target-order` and `partial-timeout-write` (both automatic when decoded); `timeout-disable` only if the gateway has such a facility. | Noninterleaved bus transfers for overlapping same-target calls; the number of data bytes accepted (DAV/NRFD/NDAC handshakes) before the write timed out. |
+| **26 — Recovery** | `partial-timeout-read`, `partial-abort-read`, `partial-abort-write` (automatic when decoded); bus part of `abort-exclusions` and `device-io-errors` when staged. | Accepted data bytes before the timeout or abort, counted from handshakes, not copied from the RPC reply. `abort-reply-order` and `disconnect-channels` are LAN checks (TShark), not analyzer checks. |
 | **27 — P0** | When you want bus evidence for what RPC replies cannot show. | Addressing and END (EOI with the last byte), Send Command bytes, ATN/REN control, IFC pulse, and with `--gateway-pass-control-address` the TCT command and the handoff. |
 | **1–22** | Not automated. Use the [manual recipe](#manual-traces-for-other-tests) when checking bus behavior, mainly for 20 (REN/LLO), 21 (serial poll/RQS) and 22 (extended talker, OSA). | As required by the check you make. |
 
@@ -523,13 +531,51 @@ control interface and `dsview-ctl`. Upstream DSView doesn't have them.
 
 Follow the installation procedure mentioned there.
 
-Unfortunately, my logic analyzer does not support sigrok on my OS, so I cannot test that, 
-but adding support for sigrok should be easy.
-
 The runner looks for `dsview-ctl` on the PATH, then in
 `/Applications/DSView.app/Contents/MacOS` and `/opt/homebrew/opt/dsview/bin`.
 In automatic mode it starts the `DSView` next to `dsview-ctl` (or the one on
 the PATH).
+
+##### Decoding traces with sigrok-cli
+
+DSView only acquires. To turn a VCD into GPIB bytes, the suite runs the
+`ieee488` protocol decoder of [sigrok-cli](https://sigrok.org/wiki/Sigrok-cli)
+(version 0.7 or later, with libsigrokdecode 0.5) on it. Your analyzer doesn't
+need sigrok support: only the exported VCD is decoded.
+
+```sh
+brew install sigrok-cli          # macOS
+sudo apt install sigrok-cli      # Debian/Ubuntu
+```
+
+On Windows, use the installer from <https://sigrok.org/wiki/Downloads>. Check
+with `sigrok-cli -L | grep ieee488`. The runner looks for `sigrok-cli` on the
+PATH, then in `/opt/homebrew/bin` and `/usr/local/bin`, and logs in preflight
+whether it found it. sigrok-cli is optional: without it, captures are still
+saved, and the checks below stay `INCOMPLETE` until a reviewed
+`--gateway-evidence` entry covers them.
+
+The suite decodes only cases with automated bus checks, after the case's
+capture is saved. These checks are:
+
+| Test | Case | Decoded check |
+| --- | --- | --- |
+| **23** | Each `… RPC reply=…` case | Device clear: SDC with only the device listening. Interface clear: DCL. Device trigger: GET with only the device listening. Interface trigger: GET to the listeners set up beforehand, unchanged. Device remote: LLO after the device was addressed to listen. Device local: GTL with only the device listening. Rejected interface remote/local: no interface message other than the suite's own UNL/UNT. |
+| **24** | Full serial-poll byte and acknowledgement | The polls are exactly the device's status bytes 00, 41, 01, 00: RQS was acknowledged once, and the rejected interface poll (error 8) didn't poll. |
+| **25** | Concurrent same-target I/O → `same-target-order` | The device talks the 32 expected bytes, with interface messages only between the two 16-byte reads. |
+| **25** | Progressing write timeout → `partial-timeout-write` | Data bytes accepted by the device equal the RPC's partial count. |
+| **26** | Read timeout, abort partial read/write → `partial-timeout-read`, `partial-abort-read`, `partial-abort-write` | Data bytes accepted on the bus equal the RPC's partial count. |
+
+A decoded mismatch fails the case, also if the manifest says pass. A decoded
+match makes the evidence entry unnecessary; if there is one anyway, it must
+agree. The `control.*` and `interrupt.serial_poll_trace` entries stay
+required: the decoder doesn't show SRQ or REN levels, and doesn't correlate
+the bus with LAN replies or callbacks.
+
+The decoder sees only completed handshakes and doesn't check their timing.
+Listener and talker state at the start of a capture is unknown, so checks rely
+on addressing seen inside the capture. DSView writes VCDs with a 1 ns
+timescale; the suite downsamples them back to the capture rate, so decoding takes about 0.4 s per second of capture instead of about 18 s.
 
 ##### Starting and stopping DSView
 
@@ -645,10 +691,12 @@ python3 tests/visatest 192.168.7.133 -t gateway -a 5 --gateway-isolated-bus -T 2
   case's own cleanup. A tool failure while a case is already failing is logged
   without hiding that failure.
 
-A saved trace is an acquisition, not a verdict. Open the VCD (for example in
+A saved trace is an acquisition, not a verdict. The checks
+[decoded with sigrok-cli](#decoding-traces-with-sigrok-cli) are automatic;
+for the others, open the VCD (for example in
 PulseView or GTKWave), review it, and record the result in the
 `--gateway-evidence` manifest: set `capture` to the VCD and, for partial
-transfers, `accepted_bytes` to the number of DAV handshakes accepted. The
+transfers without decoding, `accepted_bytes` to the number of DAV handshakes accepted. The
 analyzer and the LAN capture don't share a clock: correlate them by sequence
 (the bus activity between an RPC call and its reply), not by absolute time.
 
@@ -671,8 +719,8 @@ Trigger on channel 2 (IFC) or 7 (REN) for power-on states.
 | --- | --- |
 | **23 — Control** | For each `control.{clear,trigger,remote,local}.{device,interface}` entry, correlate the RPC with the addressed GPIB commands and show that the last handshake preceded the reply, or that a rejected call caused no bus action. Fixture-effect checks separately need the peers and consoles listed above. |
 | **24 — SRQ** | For `interrupt.serial_poll_trace`, correlate LAN callbacks with physical SRQ edges (including overlapping requesters), the addressed serial poll and RQS acknowledgement. Show that the rejected interface poll (error 8) caused no GPIB poll. |
-| **25 — Ordering and timeouts** | For `same-target-order`, show overlapping LAN calls but noninterleaved GPIB transfers. For `partial-timeout-write`, count accepted GPIB data bytes. For `timeout-disable`, document the LAN facility and a bounded stall, release and recovery, or why the facility is not applicable. |
-| **26 — Recovery** | Count accepted GPIB bytes for `partial-timeout-read`, `partial-abort-read` and `partial-abort-write`. For `abort-exclusions`, show that destroy-link, enable-SRQ, unlock and queued work were not cancelled. For `device-io-errors`, induce a known device-side fault and distinguish error 17 from timeout. The two network checks below also need evidence. |
+| **25 — Ordering and timeouts** | Without a decoded trace: for `same-target-order`, show overlapping LAN calls but noninterleaved GPIB transfers, and for `partial-timeout-write`, count accepted GPIB data bytes. For `timeout-disable`, document the LAN facility and a bounded stall, release and recovery, or why the facility is not applicable. |
+| **26 — Recovery** | Without a decoded trace, count accepted GPIB bytes for `partial-timeout-read`, `partial-abort-read` and `partial-abort-write`. For `abort-exclusions`, show that destroy-link, enable-SRQ, unlock and queued work were not cancelled. For `device-io-errors`, induce a known device-side fault and distinguish error 17 from timeout. The two network checks below also need evidence. |
 
 **`--tshark-gateway-side` changes only test 26's `abort-reply-order` check.** Make sure to enable it only if the `--tshark` designated interface is directly connected to the gateway, in such a way that packet order is respected. Failure to do so can produce a misleading verdict.
 
@@ -681,7 +729,7 @@ Trigger on channel 2 (IFC) or 7 (REN) for power-on states.
 
 Without TShark, provide both network observations in the manifest. With TShark, only conclusive measurements replace those entries; missing evidence leaves a check `INCOMPLETE`, and a reviewed pass cannot override a measured failure. Neither capture option waives any GPIB or fixture requirement.
 
-Pass reviewed evidence with `--gateway-evidence FILE --gateway-run-id ID`. The JSON must match the run ID, host, GPIB interface and **ordered** addresses. Each observation needs a `capture` path to a nonempty file (relative paths resolve from the manifest), an `observation` describing what was seen, and a `verdict` of `pass` or `fail`. The four partial-transfer entries also need `accepted_bytes`: a nonnegative integer counted from GPIB handshakes, not copied from the RPC reply. See the [manifest example](docs/VXI-11_GATEWAY_RAWRPC_PLAN.md#optional-tshark-capture).
+Pass reviewed evidence with `--gateway-evidence FILE --gateway-run-id ID`. The JSON must match the run ID, host, GPIB interface and **ordered** addresses. Each observation needs a `capture` path to a nonempty file (relative paths resolve from the manifest), an `observation` describing what was seen, and a `verdict` of `pass` or `fail`. The four partial-transfer entries also need `accepted_bytes`: a nonnegative integer counted from GPIB handshakes, not copied from the RPC reply. With a decoded trace, these entries and `same-target-order` can be left out. See the [manifest example](docs/VXI-11_GATEWAY_RAWRPC_PLAN.md#optional-tshark-capture).
 
 For a mixed bench, run test 24 separately (for example, `-a '5;7' -T 24`).
 It identifies instruments only at the listed addresses; it does not scan
