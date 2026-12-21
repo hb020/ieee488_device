@@ -8,8 +8,10 @@ import struct
 import time
 from collections import Counter
 from contextlib import ExitStack, contextmanager, nullcontext
+from dataclasses import replace
 
-from gateway_gpib_decode import GpibTrace, parse_address
+from gateway_gpib_decode import GpibTrace, Poll, parse_address
+from gateway_logic_analyzer import IncompleteCapture
 from gateway_p1_common import BenchUnsafe, P1Bench, require_error
 from gateway_rawrpc import (
     READ_CHR,
@@ -27,6 +29,7 @@ from gateway_rawrpc import (
 _PROGRAM = 0x0607B1
 _WAIT = 3.0
 _QUIET = 0.25
+_OVERLAP_CAPTURE_TAIL_S = 0.5
 _MAX_RECORD = 4096
 _A, _B, _INTERFACE = b"A\0srq", b"B\0irq\xff", b"interface\0"
 _RQS = 0x40
@@ -397,7 +400,6 @@ def _srq_sequence(
     expected: list[tuple[bool, bool]],
     *,
     assertions: int | None = None,
-    talkers: list[str] | None = None,
 ) -> None:
     """Compare SRQ before and after each decoded serial poll, and optionally the SRQ assertion count."""
     polls = trace.srq_polls()
@@ -414,10 +416,6 @@ def _srq_sequence(
             f"{label}: SRQ before/after each poll is [{shown(actual)}], expected [{shown(expected)}] "
             "(H = asserted)"
         )
-    if talkers is not None:
-        polled = [poll.talker for poll in polls]
-        if polled != [parse_address(address) for address in talkers]:
-            raise AssertionError(f"{label}: polled {polled}, expected {talkers}")
     if assertions is not None and (count := trace.assertions("SRQ")) != assertions:
         raise AssertionError(
             f"{label}: SRQ asserted {count} times, expected {assertions}"
@@ -490,6 +488,62 @@ def _gates(p):
     )
 
 
+def _overlap_cleanup_seen(trace: GpibTrace, address_a: str) -> bool:
+    """Distinguish A's final addressed *CLS from the identical write during setup."""
+    a = parse_address(address_a)
+    past_setup = False
+    message = bytearray()
+    for byte in trace.data:
+        if byte.poll:
+            past_setup = True
+        elif a in byte.listeners:
+            message.append(byte.value)
+            if byte.eoi:
+                if past_setup and message == b"*CLS\n":
+                    return True
+                if message == b"SRQ\n":
+                    past_setup = True
+                message.clear()
+    return False
+
+
+def _overlap_polls(
+    trace: GpibTrace, address_a: str, address_b: str, *, hp: bool
+) -> None:
+    """Check observable polls first; only a missing suffix needs the cleanup marker."""
+    a, b = parse_address(address_a), parse_address(address_b)
+    expected = [
+        Poll(b, 0, True, True),
+        Poll(a, _RQS, True, True),
+        Poll(a, 0, True, True),
+        Poll(b, _RQS if hp else 0x41, True, False),
+        Poll(b, 0 if hp else 0x01, False, False),
+        Poll(a, 0, True, True),
+        Poll(b, _RQS, True, False),
+    ]
+    polls = trace.srq_polls()
+    for i, (actual, wanted) in enumerate(zip(polls, expected), 1):
+        # HP peers may set model-specific status bits; only RQS is controlled.
+        observed = (
+            replace(actual, status=actual.status & _RQS)
+            if hp and wanted.talker == b
+            else actual
+        )
+        if observed != wanted:
+            raise AssertionError(
+                f"two requesters: poll {i} was {actual}, expected {wanted}"
+            )
+    if len(polls) == len(expected):
+        return
+    detail = f"two requesters: captured {len(polls)} of {len(expected)} expected polls"
+    if len(polls) < len(expected) and not _overlap_cleanup_seen(trace, address_a):
+        raise IncompleteCapture(
+            f"{detail}; no final *CLS to {address_a} in the trace. "
+            "Repeat with a capture covering fixture cleanup"
+        )
+    raise AssertionError(detail)
+
+
 def _overlap(p, hp_peer=None):
     core = p.core
     with (
@@ -546,31 +600,12 @@ def _overlap(p, hp_peer=None):
         _poll(core, b, _RQS, mask=mask)
         _level(core, interface, 0)
         rx.expect()
-    # A's acknowledged poll must leave SRQ asserted by B until B itself is polled.
+    if p.logic is not None:
+        # _fixtures has just sent the cleanup marker. Let streamed samples arrive before capture.stop.
+        time.sleep(_OVERLAP_CAPTURE_TAIL_S)
     p.bus_check(
         "interrupt.overlap_srq",
-        lambda trace: _srq_sequence(
-            trace,
-            "two requesters",
-            [
-                (True, True),
-                (True, True),
-                (True, True),
-                (True, False),
-                (False, False),
-                (True, True),
-                (True, False),
-            ],
-            talkers=[
-                address_b,
-                address_a,
-                address_a,
-                address_b,
-                address_b,
-                address_a,
-                address_b,
-            ],
-        ),
+        lambda trace: _overlap_polls(trace, address_a, address_b, hp=bool(hp_model)),
     )
 
 

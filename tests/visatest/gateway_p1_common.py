@@ -9,7 +9,7 @@ from pathlib import Path
 
 from evidence_files import describe
 from gateway_gpib_decode import GpibTrace, decode
-from gateway_logic_analyzer import LogicAnalyzer, Window
+from gateway_logic_analyzer import IncompleteCapture, LogicAnalyzer, Window
 from gateway_rawrpc import (
     DEFAULT_TIMEOUT_MS,
     IncompleteTest,
@@ -228,6 +228,7 @@ class P1Bench:
             self._bus.update((key, exc) for key, _ in checks)
             return
         failure = None
+        incomplete_capture = None
         for key, check in checks:
             try:
                 check(trace)
@@ -235,6 +236,8 @@ class P1Bench:
                 self._bus[key] = exc
                 if isinstance(exc, AssertionError):
                     failure = failure or exc
+                elif isinstance(exc, IncompleteCapture):
+                    incomplete_capture = exc
                 else:
                     self.logger.info(f"{key}: {exc}")
             else:
@@ -242,6 +245,8 @@ class P1Bench:
                 self.logger.info(f"DECODED {key}: confirmed by {window.path}")
         if failure is not None:
             raise failure
+        if incomplete_capture is not None:
+            raise incomplete_capture
 
     def _unchecked(self, keys: Iterable[str], reason: str) -> None:
         """Record why trace checks got no decoded result, for the evidence cases that read them."""

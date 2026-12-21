@@ -21,6 +21,7 @@ class Bench:
     def __init__(self, *, udp=True):
         self.addresses = ["5", "6"]
         self.tshark = None
+        self.logic = None
         self.core = self
         route = Mock(family=socket.AF_INET)
         route.getsockname.return_value = ("127.0.0.1", 4100)
@@ -191,7 +192,12 @@ class InterruptTests(unittest.TestCase):
 
     def test_channels_serial_poll_gates_and_evidence(self):
         bench = Bench()
-        intr.run_interrupt(bench)
+        bench.logic = Mock()
+        with patch.object(
+            intr.time, "sleep", side_effect=lambda _: self.assert_restored(bench)
+        ) as sleep:
+            intr.run_interrupt(bench)
+        sleep.assert_called_once_with(intr._OVERLAP_CAPTURE_TAIL_S)
         self.assertEqual(bench.keys, ["interrupt.serial_poll_trace"])
         self.assert_restored(bench)
         check = bench.bus_checks["interrupt.serial_poll_sequence"]
@@ -217,6 +223,60 @@ class InterruptTests(unittest.TestCase):
             AssertionError, r"\[HL\], expected \[HL, HL, HL, HL\]"
         ):
             gates(trace(*poll(0x40), srq=[(0, 1), (10, 0), (220, 1)]))
+
+    def test_overlap_distinguishes_a_missing_tail_from_missing_polls(self):
+        clear = ("2a", "43", "4c", "53", "0a!")
+        a = ("/3f", "/40", "/25")
+        b = ("/3f", "/40", "/26", "/61")
+        setup = (*a, *clear, "53", "52", "51", "0a!")
+        first = ("/18", "/46", "/61", "00!", "/19")
+
+        def check(*items):
+            intr._overlap_polls(trace(*items, srq=[(0, 0)]), "5", "6,1", hp=False)
+
+        for tail in ((), (*b, *clear), (*a, *clear[:-1])):
+            with (
+                self.subTest(tail=tail),
+                self.assertRaisesRegex(IncompleteTest, "1 of 7.*no final"),
+            ):
+                check(*setup, *first, *tail)
+        with self.assertRaisesRegex(AssertionError, "1 of 7"):
+            check(*setup, *first, *a, *clear)
+        with self.assertRaisesRegex(AssertionError, "0 of 7"):
+            check(*setup, *a, *clear)
+
+        # A visible contradiction takes precedence even without cleanup.
+        for wrong in (("/18", "/45", "00!"), ("/18", "/46", "/61", "40!")):
+            with (
+                self.subTest(wrong=wrong),
+                self.assertRaisesRegex(AssertionError, "poll 1"),
+            ):
+                check(*setup, *wrong)
+        with self.assertRaisesRegex(AssertionError, "poll 1"):
+            intr._overlap_polls(trace(*first, srq=[(0, 1)]), "5", "6,1", hp=False)
+
+    def test_complete_overlap_including_hp_status_mask_and_extra_poll(self):
+        def poll(talker, status):
+            return ("/18", talker, status, "/19")
+
+        for hp in (False, True):
+            items = (
+                *poll("/46", "20" if hp else "00"),
+                *poll("/45", "40"),
+                *poll("/45", "00"),
+                *poll("/46", "60" if hp else "41"),
+                *poll("/46", "20" if hp else "01"),
+                *poll("/45", "00"),
+                *poll("/46", "60" if hp else "40"),
+            )
+            # Release during poll 4, reassert before poll 6, release during poll 7.
+            levels = [(0, 0), (1420, 1), (1960, 0), (2620, 1)]
+            with self.subTest(hp=hp):
+                intr._overlap_polls(trace(*items, srq=levels), "5", "6", hp=hp)
+                with self.assertRaisesRegex(AssertionError, "8 of 7"):
+                    intr._overlap_polls(
+                        trace(*items, *poll("/46", "00"), srq=levels), "5", "6", hp=hp
+                    )
 
     def test_optional_udp_rejection_does_not_need_a_requester(self):
         bench = Bench(udp=False)

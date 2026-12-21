@@ -59,6 +59,10 @@ class LogicAnalyzerError(Exception):
     """The requested logic-analyzer capture could not be set up, made or saved."""
 
 
+class IncompleteCapture(IncompleteTest):
+    """The saved acquisition does not demonstrably cover the case's bus operations."""
+
+
 class DSViewUnreachable(LogicAnalyzerError):
     """dsview-ctl could not reach a DSView control server (exit code 3)."""
 
@@ -568,6 +572,6 @@ class LogicAnalyzer:
     def require(record: Window) -> None:
         """A requested trace that does not cover its operations leaves the check INCOMPLETE."""
         if not record.complete:
-            raise IncompleteTest(
+            raise IncompleteCapture(
                 f"logic analyzer trace incomplete ({record.path}): {record.reason}"
             )

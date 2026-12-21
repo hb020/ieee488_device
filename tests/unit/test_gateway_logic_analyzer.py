@@ -684,6 +684,24 @@ class DecodedBenchTests(unittest.TestCase):
         self.bench.logic = None
         self.assertIn("run with --logic-analyzer", reason("never-run"))
 
+    def test_truncated_overlap_is_incomplete_in_both_case_and_correlation(self):
+        from gateway_interrupt import _overlap_polls
+
+        self.decoded = trace("/18", "/46", "00!", "/19", srq=[(0, 0)])
+        key = "interrupt.overlap_srq"
+        with self.assertLogs("gateway_rawrpc", level="WARNING") as logs:
+            self.bench.case(
+                "overlap",
+                lambda: self.bench.bus_check(
+                    key, lambda t: _overlap_polls(t, "5", "6", hp=False)
+                ),
+            )
+            self.bench.case(
+                "correlation", self.bench.bus_result(key, "review"), bus=False
+            )
+        self.assertEqual(self.outcomes(), (0, 0, 2))
+        self.assertTrue(all("1 of 7" in line for line in logs.output))
+
 
 if __name__ == "__main__":
     unittest.main()
