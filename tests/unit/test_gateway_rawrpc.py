@@ -4,6 +4,7 @@ import struct
 import sys
 import threading
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import Mock, call, patch
 
@@ -38,6 +39,7 @@ from gateway_rawrpc import (
     Vxi11Error,
     XdrReader,
     XdrWriter,
+    enable_fixture_debug,
     expect_read,
 )
 from run import main
@@ -78,7 +80,9 @@ class GatewayP0TesterTests(unittest.TestCase):
         with patch("sys.argv", argv), self.assertLogs(level="INFO") as logs:
             main()
 
-        run_checks.assert_called_once_with("192.0.2.10", "gpib0", ["5"], None, None)
+        run_checks.assert_called_once_with(
+            "192.0.2.10", "gpib0", ["5"], None, None, fixture_debug=False
+        )
         self.assertIn(
             "0 tests skipped, 1 tests succeeded, 0 tests failed", logs.output[-1]
         )
@@ -86,6 +90,24 @@ class GatewayP0TesterTests(unittest.TestCase):
     def test_p0_incomplete_condition_propagates_as_incomplete(self):
         with self.assertRaisesRegex(IncompleteTest, "address overlaps"):
             run_gateway_rawrpc("192.0.2.10", "gpib0", ["5"], 5)
+
+    def test_raw_debug_restores_the_original_level_on_a_fresh_link(self):
+        core = Mock(spec=Vxi11Core)
+        core.device_write.side_effect = lambda _lid, data, **kw: (0, len(data))
+        core.device_read.return_value = (0, READ_END, b"1\r\n")
+        core.create_link.return_value = Link(2, 1024, 4000)
+        core.destroy_link.return_value = 0
+        with ExitStack() as restores:
+            enable_fixture_debug(
+                core, 1, "gpib0,6,1", logging.getLogger(__name__), restores
+            )
+            core.create_link.assert_not_called()
+        core.create_link.assert_called_once_with("gpib0,6,1")
+        core.destroy_link.assert_called_once_with(2)
+        self.assertEqual(
+            [action.args[:2] for action in core.device_write.call_args_list],
+            [(1, b"DEBUG?\n"), (1, b"DEBUG 2\n"), (2, b"DEBUG 1\n")],
+        )
 
     def test_missing_gateway_fixture_is_incomplete(self):
         from gateway_rawrpc import require_fixture
@@ -142,7 +164,7 @@ class GatewayP0TesterTests(unittest.TestCase):
             main()
 
         run_checks.assert_called_once_with(
-            "192.0.2.10", "gpib1", ["5", "6,1"], 21, None
+            "192.0.2.10", "gpib1", ["5", "6,1"], 21, None, fixture_debug=False
         )
         self.assertEqual(exc.exception.code, 1)
         self.assertIn(

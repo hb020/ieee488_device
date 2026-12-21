@@ -108,16 +108,16 @@ Non-gateway types skip these five groups.
 | Test | Software checks | Additional bench evidence |
 |---|---|---|
 | 23 — device control | Clearable status on peers, selected versus universal effects, trigger counts and remote/local state observations, including rejected interface operations. | Separate `--fixture-console ADDRESS=PORT` per observed peer; use three peers for the multi-listener negative control. Capture the eight device/interface sequences and RPC completion (`control.{clear,trigger,remote,local}.{device,interface}`). With `HOLDCMD` fixture firmware, each accepted mapping is also timed against held handshakes of its final command byte, which measures RPC completion without a gateway-side capture. |
-| 24 — interrupts | TCP channel establishment/teardown/errors, one-way callback framing and exact handles/counts, late enable, overlapping requesters, full serial-poll byte, optional UDP. | Allow return connections from the selected gateway to the client's core-facing IPv4 address. Use two peers for overlapping requests. `interrupt.serial_poll_trace` correlates callback and SRQ edges, serial-poll handshakes and absence of an interface poll; with a decoded trace, the SRQ line is read from the VCD at each poll. The 2026-12-21 run observed error 8 for optional UDP (unsupported), which is permitted; overlap and physical callback/SRQ correlation remained incomplete with one peer. |
+| 24 — interrupts | TCP channel establishment/teardown/errors, one-way callback framing and exact handles/counts, late enable, overlapping requesters, full serial-poll byte, optional UDP. | Allow return connections from the selected gateway to the client's core-facing IPv4 address. Use two peers for overlapping requests. `interrupt.serial_poll_trace` correlates callback and SRQ edges, serial-poll handshakes and absence of an interface poll; with a decoded trace, the SRQ line is read from the VCD at each poll. The latest 2026-12-21 run passed overlap and physical callback/SRQ correlation with two requesters. Optional UDP returned error 8 (unsupported), which is permitted. |
 | 25 — locking and ordering | Lock ownership, release-during-wait and timeout for lock-aware RPCs, nonzero lower bounds, staged I/O, pipelined same-core order, concurrent same-target reads. `--gateway-peer-server HOST` adds reachability/lock checks for a second server serving the same instrument. | `same-target-order`: trace overlapping same-target I/O and serialized handshakes. `partial-timeout-write`: independent byte count. `timeout-disable`: if supported, record the LAN facility, bounded stall/release and recovery; otherwise record the capability determination. No cross-device parallelism requirement. |
 | 26 — error and recovery | Invalid-link/unsupported/parameter cases, no-listener write, partial read timeout and active-link abort, queued operations and lock release, fresh-client I/O after both orderly close and client reset. | `partial-timeout-read`, `partial-abort-read`, `partial-abort-write`: count accepted bytes on the trace. `abort-reply-order`: capture at the gateway; receiving two streams on different threads is not evidence of transmit order. `abort-exclusions`: measured by queuing `device_enable_srq`, `device_unlock` and another link's `destroy_link` behind an aborted transfer. `disconnect-channels`: released channel resources/no stale callbacks. `device-io-errors`: measured with the fixture's `OFFBUS`. Use a gated peer where the built-in finite delays cannot stage the required transfer phase. |
 
 ### Optional TShark capture
 
 `--tshark INTERFACE DIRECTORY` records a separate pcapng for each selected
-P1 group (23–26), starting before its portmapper lookup and stopping after
-the core connection closes. Test 27 is not captured; LAN VISA tests 1–19 are,
-but only as evidence for review. A `FAIL` or `INCOMPLETE` case names the
+raw-RPC test (23–27), starting before its portmapper lookup and stopping after
+the core connection closes. Test 27 and LAN VISA tests 1–19 save captures for
+review without automated RPC analysis. A `FAIL` or `INCOMPLETE` result names the
 capture together with its other evidence files (see the README's
 [Evidence files](../README.md#evidence-files)).
 Select the capture interface with `tshark -D`; run with normal Wireshark
@@ -201,21 +201,22 @@ results separately from `python3 -m unittest discover -s tests/unit`.
 
 ## Outstanding actions
 
-These are the remaining actions from the 2026-12-21 live run. Keep them open
-until the stated evidence is captured and reviewed.
+These are the remaining actions from the 2026-12-21 live run recorded in
+`tests/logs/LANGPIB-WCH_full.txt`. Tests 19–23 and 25–27 were incomplete for
+the reasons below; B.4.9 in test 23 passed. Keep actions open until the stated
+evidence is captured and reviewed.
 
-- [ ] **Test 23 — investigate B.4.9 failure.** Find why `device_remote`
-  returned success without the required LLO after addressing. Rerun with
-  three distinct addressed fixtures (two addressed listeners and one
-  excluded peer), each mapped to its own `--fixture-console`; verify clear,
-  trigger, remote and local effects and that their RPC replies follow the
-  required bus sequences.
-- [ ] **Test 24 — exercise overlapping requesters.** Add a second
-  SRQ-capable addressed peer, then capture and decode the overlapping
-  requester sequence to correlate callbacks, SRQ edges, serial-poll
-  handshakes and RQS acknowledgement. The 2026-12-21 UDP request returned
-  error 8 (unsupported); UDP is optional and is not an outstanding
-  conformance requirement for this gateway.
+- [ ] **Test 19 — verify Remote/Local effects.** Manually observe and record
+  that both fixtures react to the remote and local commands; command
+  acceptance alone did not establish the reaction.
+- [ ] **Tests 20–22 — provide a dedicated GPIB interface.** Rerun with
+  `--protocol-gpib GPIB0::INTFC` set to the dedicated local GPIB controller
+  interface. Test 22 also requires an instrument configured with a secondary
+  address and that address supplied via `-a primary,secondary`.
+- [ ] **Test 23 — complete B.4.8 fixture-effect coverage.** Add one distinct
+  addressed fixture and map its console with `--fixture-console`; the current
+  run observed effects on both existing fixtures but needs a third peer.
+  B.4.9 passed in this run and is no longer an outstanding action.
 - [ ] **Test 25 — resolve `timeout-disable`.** Determine whether the gateway
   has a LAN-accessible timeout-disable facility. If present, capture a
   safely bounded stall, release and recovery; otherwise record evidence for

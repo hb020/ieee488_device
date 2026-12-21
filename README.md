@@ -23,6 +23,7 @@
 - [IEEE488 Logic Analyzer connector](#ieee488-logic-analyzer-connector)
 - [VISA Test tools](#visa-test-tools)
     - [Test outcomes](#test-outcomes)
+    - [Evidence files](#evidence-files)
     - [Tests 20–22: local GPIB protocol](#tests-2022-local-gpib-protocol)
     - [Tests 23–27: LAN gateway raw-RPC checks](#tests-2327-lan-gateway-raw-rpc-checks)
       - [Clearing `INCOMPLETE` gateway checks](#clearing-incomplete-gateway-checks)
@@ -36,6 +37,7 @@
         - [Manual traces for other tests](#manual-traces-for-other-tests)
       - [Creating evidence the suite cannot measure](#creating-evidence-the-suite-cannot-measure)
       - [Evidence needed for a pass](#evidence-needed-for-a-pass)
+  - [Linting before each commit](#linting-before-each-commit)
 - [TODO](#todo)
 - [AI disclaimer](#ai-disclaimer)
 
@@ -232,6 +234,11 @@ Note that `EOS` and use of `EOI` are made to be mutually exclusive in this devic
 - `LONGRD? [{LEN} [{START}]]` will result in a reply of an arbitrary length (not surrounded by quotes), made of sequentially increasing characters in the range 0x30-0x7E (`0`-`~`) (looping), where
   - `{LEN}` is the length of the data to send. You can go up to almost 4GB. Not that it would be advisable.... Default value is 1024.
   - `{START}` is the decimal code of the starting character. Capped between 48 and 126 (which is 0x30-0x7E). Default value value is 48 (0x30, '0').
+- `RAW? {binary data}` receives arbitrary binary data, including zero bytes. Binary data starts immediately after the space following the command and continues to the end of the message. The reply is `{COUNT},{HASH}`, followed by the usual terminator, where
+  - `{COUNT}` is the number of bytes received.
+  - `{HASH}` is the 32-bit FNV-1a hash of the received bytes, printed as 8 uppercase hexadecimal digits.
+  - To send every possible byte value, use EOI rather than an EOS character that could occur in the data.
+- `RAWRD? {LEN}` replies with `{LEN}` binary bytes followed by the usual terminator. Byte at zero-based index `i` is `(i * 37 + 11) mod 256`; the 256-byte pattern repeats, including zero bytes.
 
 **Communications timing**:
 
@@ -304,7 +311,7 @@ python3 visatest -h
 
 usage: python3 visatest [-h] [-t {vxi11,hislip,socket,gateway}] [-p PORT] [-a ADDRESSES] [-V {py,ni,keysight,rs}]
                         [-T TEST [TEST ...]] [-cs] [--protocol-gpib GPIB0::INTFC] [--fixture-console ADDRESS=PORT]
-                        [--fixture-console-log DIRECTORY]
+                        [--fixture-console-log DIRECTORY] [--fixture-debug]
                         [--gateway-interface GATEWAY_INTERFACE] [--gateway-pass-control-address ADDRESS]
                         [--gateway-isolated-bus] [--gateway-peer-server HOST]
                         [--gateway-evidence JSON] [--gateway-run-id GATEWAY_RUN_ID] [-L {DEBUG,INFO,WARNING,ERROR,CRITICAL}]
@@ -379,8 +386,11 @@ options:
                         fixture's console and that no other program (such as a serial monitor) is reading it.
   --fixture-console-log DIRECTORY
                         Save the output of each --fixture-console during each selected test, as one timestamped log
-                        per test and fixture. Off by default. Only the tests that use a console select verbose output;
-                        others log at the fixture's current DEBUG level.
+                        per test and fixture. Off by default. Unless a test sets its own level or --fixture-debug is used,
+                        the log reflects the fixture's current DEBUG level.
+  --fixture-debug       For debugging only: temporarily set DEBUG 2 on identified firmware fixtures in tests
+                        that do not set their own level (tests 20 and 23 manage their own).
+                        Does not work on other instruments. Verbose output may change timing and cause test errors.
   --gateway-interface GATEWAY_INTERFACE
                         Select the gateway SICL interface for all tests. Default: gpib0.
   --gateway-pass-control-address ADDRESS
@@ -403,7 +413,7 @@ options:
                         Required with --gateway-evidence for tests 23–26. The manifest must match this run ID,
                         gateway host, GPIB interface and ordered device addresses. Not required for --tshark alone.
   --tshark INTERFACE DIRECTORY
-                        Save one LAN pcapng per selected LAN test (1–19, 23–26). Off by default.
+                        Save one LAN pcapng per selected LAN test (1–19, 23–27). Off by default.
                         Tests 23–26 also check RPC calls in it. A client capture can establish disconnect-channels
                         in test 26, not gateway transmit order.
                         No LAN capture replaces physical GPIB traces, fixture observations or controlled fault tests.
@@ -449,9 +459,7 @@ Using `-o` overwrites an existing log file rather than appending to it.
 
 On a gateway, test 1 (Basic) sends `*RST` to an identified `ieee488_device`
 fixture before checking its error queue. This restores the fixture defaults
-without changing its address. If an ASCII read receives leftover binary data
-after an interrupted `RAWRD?`, update the fixture firmware: older firmware can
-resume the binary stream even after `*RST` when it starts a `LONGRD?` reply.
+without changing its address. 
 
 Skipped checks do not make the run unsuccessful, but reduce its coverage.
 Incomplete checks prevent a full pass; unlike failed checks, they do not
@@ -475,7 +483,7 @@ with the test number, and the log names each file as it is created.
 
 | Capture | Option | Tests | Files |
 | --- | --- | --- | --- |
-| LAN (TShark) | `--tshark INTERFACE DIRECTORY` | 1–19 and 23–26, which send LAN traffic. Tests 20–22 use local GPIB, and test 27 is not captured. | One `test-NN-<random>.pcapng` per test, filtered on the device or gateway IP. |
+| LAN (TShark) | `--tshark INTERFACE DIRECTORY` | 1–19 and 23–27, which send LAN traffic. Tests 20–22 use local GPIB. | One `test-NN-<random>.pcapng` per test, filtered on the device or gateway IP. |
 | GPIB bus (logic analyzer) | `--logic-analyzer {manual,auto} DIRECTORY` | All | One `test-NN-MM-<case>-<random>.vcd` per case of 23–26 and per bus phase of 27; one per whole test otherwise. `-incomplete.vcd` if the capture ended before its operations. |
 | Fixture serial console | `--fixture-console-log DIRECTORY`, with `--fixture-console` | All | One `test-NN-console-<address>-<random>.log` per test and fixture, with the time of each line, in the run log's format. |
 
@@ -607,10 +615,15 @@ python3 tests/visatest 192.168.7.133 -t gateway -V py -a 5 \
   --gateway-isolated-bus -T 26 --tshark en8 logs
 ```
 
-Replace `en8` with your actual interface, and `logs` with the directory in which to logs. 
-With `-T 0`, tests 1–19 and 23–26 are captured (see [Evidence files](#evidence-files)). Each gets a new
+Replace `en8` with your actual interface and `logs` with the capture directory.
+With `-T 0` on a gateway, tests 1–19 and 23–27 are captured (see [Evidence files](#evidence-files)). Each gets a new
 gateway-filtered pcapng, including on a test failure or safety stop. If you do not use this option, no TShark
 installation is needed.
+
+For a diagnostic rerun of test 27, use `-T 27 --tshark en8 logs`. Add
+`--fixture-debug` with `--fixture-console ADDRESS=PORT` and `--fixture-console-log logs`
+to save the verbose console output as well. Run again without `--fixture-debug` if
+verbose logging changes the result.
 
 #### GPIB bus traces with a logic analyzer
 

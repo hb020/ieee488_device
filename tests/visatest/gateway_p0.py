@@ -4,7 +4,7 @@ import logging
 import struct
 import time
 from collections.abc import Callable
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import AbstractContextManager, ExitStack, nullcontext
 
 from gateway_logic_analyzer import LogicAnalyzer
 from gateway_rawrpc import (
@@ -25,6 +25,7 @@ from gateway_rawrpc import (
     Vxi11Core,
     Vxi11Error,
     bus_status,
+    enable_fixture_debug,
     expect_docmd,
     expect_read,
     fixture_id,
@@ -302,6 +303,7 @@ def _run_interface_link_tests(
     pass_control_address: int | None,
     logger: logging.Logger,
     trace: Callable[[str], AbstractContextManager] = lambda _label: nullcontext(),
+    debug_restores: ExitStack | None = None,
 ) -> None:
     _check_link_capacity(core, host, interface, logger)
     link = core.create_link(interface)
@@ -390,6 +392,9 @@ def _run_interface_link_tests(
                 )
         logger.info("PASS: unsupported command and invalid parameter errors")
 
+        # Restore via device links while still in control; IFC then clears addressing.
+        if debug_restores is not None:
+            debug_restores.close()
         with trace("IFC Control"):
             error, size = core.device_write(lid, b"", end=True)
             if error or size != 0:
@@ -505,6 +510,7 @@ def _run_device_link_io_checks(
     addresses: list[str],
     logger: logging.Logger,
     trace: Callable[[str], AbstractContextManager] = lambda _label: nullcontext(),
+    debug_restores: ExitStack | None = None,
 ) -> None:
     for address in addresses:
         with trace(f"device link {interface},{address}"):
@@ -513,6 +519,8 @@ def _run_device_link_io_checks(
             link_id = link.lid
             try:
                 require_fixture(core, link.lid, address)
+                if debug_restores is not None:
+                    enable_fixture_debug(core, link.lid, device, logger, debug_restores)
                 error, _ = core.docmd(link.lid, DOCMD_SEND_COMMAND, b"", 1)
                 if error != 8:
                     raise AssertionError(
@@ -617,6 +625,8 @@ def run_gateway_rawrpc(
     addresses: list[str],
     pass_control_address: int | None,
     logic: LogicAnalyzer | None = None,
+    *,
+    fixture_debug: bool = False,
 ) -> bool:
     logger = logging.getLogger("gateway_rawrpc")
     core = None
@@ -639,10 +649,21 @@ def run_gateway_rawrpc(
         logger.info(f"Connected to VXI-11 core RPC service on {host}")
         _check_interface_names(core, interface)
         start = len(logic.windows) if logic is not None else 0
-        _run_device_link_io_checks(core, interface, addresses, logger, trace)
-        _run_interface_link_tests(
-            core, host, interface, addresses, pass_control_address, logger, trace
-        )
+        with ExitStack() as restores:
+            debug_restores = restores if fixture_debug else None
+            _run_device_link_io_checks(
+                core, interface, addresses, logger, trace, debug_restores
+            )
+            _run_interface_link_tests(
+                core,
+                host,
+                interface,
+                addresses,
+                pass_control_address,
+                logger,
+                trace,
+                debug_restores,
+            )
         if logic is not None:
             for window in logic.windows[start:]:
                 logic.require(window)

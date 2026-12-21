@@ -14,6 +14,7 @@ from gateway_rawrpc import (
     Vxi11Core,
     Vxi11Error,
     bus_status,
+    enable_fixture_debug,
     require_fixture,
 )
 from gateway_recovery import assess_recovery_capture, run_recovery
@@ -110,6 +111,7 @@ class visadevice_gateway_rawrpc:
                     addresses,
                     self.options.get("gateway_pass_control_address"),
                     self.options.get("logic_analyzer"),
+                    fixture_debug=bool(self.options.get("fixture_debug")),
                 )
                 self.succeeded = int(success)
                 self.failed = int(not success)
@@ -155,14 +157,26 @@ class visadevice_gateway_rawrpc:
                         )
                 if test == 1:
                     bench.addresses, hp_peer = identify_srq_peers(bench)
-                    self.stop_bus = False
-                    run_interrupt(bench, hp_peer)
                 else:
                     for address in addresses:
                         with bench.peer(address) as peer:
                             require_fixture(core, peer.lid, address)
-                    self.stop_bus = False
-                    {0: run_control, 2: run_locking, 3: run_recovery}[test](bench)
+                self.stop_bus = False
+                with ExitStack() as debug_restores:
+                    if test != 0 and self.options.get("fixture_debug"):
+                        for address in dict.fromkeys(bench.addresses):
+                            with bench.peer(address) as peer:
+                                enable_fixture_debug(
+                                    core,
+                                    peer.lid,
+                                    f"{interface},{address}",
+                                    logger,
+                                    debug_restores,
+                                )
+                    if test == 1:
+                        run_interrupt(bench, hp_peer)
+                    else:
+                        {0: run_control, 2: run_locking, 3: run_recovery}[test](bench)
             result = bench.report
             logger.info(
                 f"{name}: {result.passed:d} cases passed, {result.failed:d} failed, {result.incomplete:d} incomplete"

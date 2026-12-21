@@ -4,6 +4,7 @@ import logging
 import random
 import socket
 import struct
+from contextlib import ExitStack
 from dataclasses import dataclass
 
 from typing_extensions import Self
@@ -644,6 +645,41 @@ def fixture_count(core: Vxi11Core, lid: int, query: bytes = b"HOLDCMD?\n") -> in
             "with the current firmware"
         )
     return int(data)
+
+
+def _restore_fixture_debug(
+    core: Vxi11Core, resource: str, level: int, logger: logging.Logger
+) -> None:
+    try:
+        link = core.create_link(resource)
+        try:
+            write_all(core, link.lid, f"DEBUG {level}\n".encode(), end=True)
+        finally:
+            error = core.destroy_link(link.lid)
+            if error:
+                raise Vxi11Error("destroy_link", error)
+    except (OSError, RpcError, Vxi11Error, AssertionError) as exc:
+        logger.warning(f"Could not restore DEBUG {level} on fixture {resource}: {exc}")
+
+
+def enable_fixture_debug(
+    core: Vxi11Core,
+    lid: int,
+    resource: str,
+    logger: logging.Logger,
+    restores: ExitStack,
+) -> None:
+    """Set DEBUG 2 on an identified fixture and schedule restoration on the same connection.
+
+    :raises IncompleteTest: if the previous fixture level cannot be determined.
+    """
+    level = fixture_count(core, lid, b"DEBUG?\n")
+    if not 0 <= level <= 2:
+        raise IncompleteTest(
+            f"{resource}: unexpected DEBUG? level {level}; check the fixture firmware"
+        )
+    restores.callback(_restore_fixture_debug, core, resource, level, logger)
+    write_all(core, lid, b"DEBUG 2\n", end=True)
 
 
 def fixture_id(address: str) -> bytes:

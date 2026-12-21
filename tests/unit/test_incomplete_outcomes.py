@@ -26,6 +26,7 @@ class IncompleteOutcomeTests(unittest.TestCase):
             with self.subTest(identity=identity):
                 tester = visadevice_base.__new__(visadevice_base)
                 tester.resource_type = "gateway"
+                tester.options = {}
                 tester._inst_contexts = {
                     1: {"resource_name": "TCPIP::host::gpib0,5::INSTR"}
                 }
@@ -42,6 +43,38 @@ class IncompleteOutcomeTests(unittest.TestCase):
                         call.write(setup),
                         call.query(":SYST:ERR?"),
                     ],
+                )
+
+    def test_forced_visa_debug_is_fixture_only_and_restored_after_failure(self):
+        for identity in ("Bateau,ieee488_device,5,1.0", "Other,Instrument"):
+            with self.subTest(identity=identity):
+                fixture = identity.startswith("Bateau,")
+                tester = visadevice_base.__new__(visadevice_base)
+                tester.resource_type = "gateway"
+                tester.options = {"fixture_debug": True}
+                tester._inst_contexts = {1: {"resource_name": "TCPIP::host::gpib0,5"}}
+                instrument = Mock(spec=pyvisa.resources.TCPIPInstrument)
+                instrument.query.side_effect = [
+                    identity,
+                    *(["0"] if fixture else []),
+                    '+0,"No error"',
+                ]
+                tester.rm = Mock()
+                tester.rm.open_resource.return_value = instrument
+                tester.test_instrument = Mock(return_value=False)
+
+                with self.assertLogs(level="ERROR"):
+                    self.assertFalse(tester.run(0))
+                debug_calls = [
+                    action
+                    for action in instrument.method_calls
+                    if action.args and str(action.args[0]).startswith("DEBUG")
+                ]
+                self.assertEqual(
+                    debug_calls,
+                    [call.query("DEBUG?"), call.write("DEBUG 2"), call.write("DEBUG 0")]
+                    if fixture
+                    else [],
                 )
 
     def test_end_condition_and_long_read_profiles_require_a_supported_instrument(self):
@@ -63,6 +96,7 @@ class IncompleteOutcomeTests(unittest.TestCase):
     def test_individual_srq_marks_unsupported_instrument_incomplete_and_continues(self):
         tester = visadevice_testsrq.__new__(visadevice_testsrq)
         tester.resource_type = "gateway"
+        tester.options = {}
         tester._inst_contexts = {
             1: {"resource_name": "GPIB::5::INSTR", "inst": None, "opened": False},
             2: {"resource_name": "GPIB::6::INSTR", "inst": None, "opened": False},
@@ -449,6 +483,7 @@ class IncompleteOutcomeTests(unittest.TestCase):
                 tester.options = {
                     "protocol_gpib": "GPIB0::INTFC",
                     "fixture_console": {"5": "/dev/cu.fixture5"},
+                    "fixture_debug": True,
                 }
                 tester.inst_addresses = ["5"]
                 tester._inst_contexts = {}

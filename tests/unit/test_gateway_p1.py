@@ -433,7 +433,7 @@ class SelectionTests(unittest.TestCase):
 
         logger_names = ("gateway_interrupt", "pyvisa", "pyvisa-py")
 
-        def emit_logs(*_):
+        def emit_logs(*_, **_options):
             for name in logger_names:
                 logger = logging.getLogger(name)
                 logger.debug("Debug message")
@@ -1058,7 +1058,7 @@ class SelectionTests(unittest.TestCase):
                 patch.object(
                     adapter,
                     "run_gateway_rawrpc",
-                    side_effect=lambda *a: calls.append(27) or True,
+                    side_effect=lambda *a, **kw: calls.append(27) or True,
                 )
             )
             selections = [
@@ -1107,11 +1107,36 @@ class SelectionTests(unittest.TestCase):
             ):
                 run.main()
             self.assertEqual(calls, [23, 24, 25, 26, 27])
-            # LAN tests 1–19 and P1 tests 23–26; local GPIB tests 20–22 and P0 test 27 send no captured traffic.
+            # Only local GPIB tests 20–22 are excluded from LAN capture.
             self.assertEqual(
                 [call.args[3] for call in capture.call_args_list],
-                [*range(1, 20), 23, 24, 25, 26],
+                [*range(1, 20), *range(23, 28)],
             )
             self.assertEqual(
                 [call.args[1] for call in assess.call_args_list], [0, 1, 2, 3]
+            )
+
+            calls.clear()
+            with (
+                patch.object(run, "Capture") as capture,
+                patch(
+                    "sys.argv",
+                    [
+                        "visatest",
+                        "--gateway-isolated-bus",
+                        "-T",
+                        "27",
+                        "--tshark",
+                        "en0",
+                        ".",
+                        "--fixture-debug",
+                    ],
+                ),
+                self.assertLogs(level="INFO"),
+            ):
+                run.main()
+            self.assertEqual(calls, [27])
+            self.assertEqual(capture.call_args.args[3], 27)
+            self.assertTrue(
+                adapter.run_gateway_rawrpc.call_args.kwargs["fixture_debug"]
             )

@@ -146,7 +146,7 @@ def _main(cleanup: ExitStack):
     control_test, interrupt_test, locking_test, recovery_test, p0_test = raw_rpc
     p1_tests = _number_ranges(raw_rpc[:-1])
     # Tests with LAN traffic to capture: tests 20–22 use a local GPIB interface.
-    tshark_tests = lan_visa + raw_rpc[:-1]
+    tshark_tests = lan_visa + raw_rpc
     # all_tests = _number_ranges(numbers_for(*testers))
 
     parser = argparse.ArgumentParser(
@@ -238,8 +238,15 @@ def _main(cleanup: ExitStack):
         "--fixture-console-log",
         metavar="DIRECTORY",
         help="Save the output of each --fixture-console during each selected test, as one timestamped log\n"
-        "per test and fixture. Off by default. Only the tests that use a console select verbose output;\n"
-        "others log at the fixture's current DEBUG level.",
+        "per test and fixture. Off by default. Unless a test sets its own level or --fixture-debug is used,\n"
+        "the log reflects the fixture's current DEBUG level.",
+    )
+    parser.add_argument(
+        "--fixture-debug",
+        action="store_true",
+        help="For debugging only: temporarily set DEBUG 2 on identified firmware fixtures in tests\n"
+        f"that do not set their own level (tests {local_gpib[0]} and {control_test} manage their own).\n"
+        "Does not work on other instruments. Verbose output may change timing and cause test errors.",
     )
     parser.add_argument(
         "--gateway-interface",
@@ -551,6 +558,7 @@ def _main(cleanup: ExitStack):
 
         sys.exit(0)
 
+    options["fixture_debug"] = args.fixture_debug
     # determine tests to run
     if analyzer is not None:
         # Also runs on sys.exit and on an interrupt, so a DSView started here is always quit.
@@ -580,7 +588,7 @@ def _main(cleanup: ExitStack):
             # Raw-RPC tests send no LAN traffic without --type gateway.
             if args.tshark and (
                 global_test_nr in lan_visa
-                or (global_test_nr in raw_rpc[:-1] and resource_type == "gateway")
+                or (global_test_nr in raw_rpc and resource_type == "gateway")
             ):
                 try:
                     capture = capture_stack.enter_context(

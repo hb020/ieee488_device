@@ -477,6 +477,27 @@ class visadevice_base:
 
         for k, v in context.items():
             self._inst_contexts[inst_nr][k] = v
+        if self.options.get("fixture_debug") and idn.startswith(
+            "Bateau,ieee488_device,"
+        ):
+            try:
+                reply = inst.query("DEBUG?").strip()
+                if reply not in {"0", "1", "2"}:
+                    raise IncompleteTest(
+                        f"{resource_name}: unexpected DEBUG? reply {reply!r}; "
+                        "check the fixture firmware or omit --fixture-debug"
+                    )
+                self._inst_contexts[inst_nr]["previous_debug_level"] = int(reply)
+                inst.write("DEBUG 2")
+            except pyvisa.VisaIOError as exc:
+                visadevice_base.close_instrument(self, inst_nr)
+                raise IncompleteTest(
+                    f"{resource_name}: could not enable DEBUG 2 ({exc}); "
+                    "check the fixture firmware or omit --fixture-debug"
+                ) from exc
+            except IncompleteTest:
+                visadevice_base.close_instrument(self, inst_nr)
+                raise
         return 0, ""
 
     def get_instrument_commands(self, inst_nr: int, idn: str, test: int) -> dict:
@@ -692,6 +713,18 @@ class visadevice_base:
             self.logger.debug(
                 f"Closing instrument {inst_nr} at {self._inst_contexts[inst_nr]['resource_name']}"
             )
+            previous_level = self._inst_contexts[inst_nr].pop(
+                "previous_debug_level", None
+            )
+            if previous_level is not None:
+                try:
+                    self._inst_contexts[inst_nr]["inst"].write(
+                        f"DEBUG {previous_level}"
+                    )
+                except pyvisa.VisaIOError as exc:
+                    self.logger.warning(
+                        f"Could not restore DEBUG {previous_level} on instrument {inst_nr}: {exc}"
+                    )
             try:
                 self.logger.debug(
                     f"Setting instrument {inst_nr} at {self._inst_contexts[inst_nr]['resource_name']} to local mode"

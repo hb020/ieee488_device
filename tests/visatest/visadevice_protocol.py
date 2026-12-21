@@ -252,9 +252,12 @@ class visadevice_protocol(visadevice_base):
                         )
                     bus.timeout = IO_TIMEOUT_MS
                     bus.send_ifc()
+                    forced_level = None
                     try:
                         bus.control_ren(RENLineOperation.deassert)
                         require_fixture(bus, listener, talker, address)
+                        if test != 0 and self.options.get("fixture_debug"):
+                            forced_level = select_verbose(bus, listener, talker)
                         if test == 0:
                             # A console recorded by the runner must be read through its recorder, the port's only reader.
                             recorded = (
@@ -293,6 +296,8 @@ class visadevice_protocol(visadevice_base):
                         else:
                             check_extended_talker(bus, listener, talker)
                     finally:
+                        if forced_level is not None:
+                            self._restore_debug(bus, listener, address, forced_level)
                         bus.control_ren(RENLineOperation.deassert)
                         bus.send_ifc()
             except IncompleteTest as exc:

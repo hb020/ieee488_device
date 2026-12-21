@@ -1150,7 +1150,7 @@ bool device_tx(uint8_t* byte, bool* end) {
 
     if (debug_level > 0) {
         Serial.print("TX ");
-        if (*byte < 32) {
+        if ((*byte < 32) || (*byte > 126)) {
             Serial.print("0x");
             if (*byte < 16) Serial.print("0");
             Serial.print(*byte, HEX);
@@ -1180,7 +1180,7 @@ bool device_rx_ready(void) {
 void device_rx(uint8_t byte, bool end) {
     if (debug_level > 0) {
         Serial.print("RX ");
-        if (byte < 32) {
+        if ((byte < 32) || (byte > 126)) {
             Serial.print("0x");
             if (byte < 16) Serial.print("0");
             Serial.print(byte, HEX);
