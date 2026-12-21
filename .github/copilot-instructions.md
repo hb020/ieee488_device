@@ -8,8 +8,14 @@
 - Prefer clarity and maintainability over clever or overly concise code.
 - Strive for consistency with existing code patterns and conventions within the project.
 - Document any deviations from established patterns and conventions.
-- Ensure that all code changes are accompanied by appropriate tests to verify correctness and prevent regressions.
+- Add focused tests for behaviour introduced or fixed by a change; documentation-only changes do not need tests unless documentation tests exist.
 - Only make decisions when there is a clear and justified reason to do so, and document the rationale behind them. Ignore low confidence suggestions from tools or external sources unless verified.
+
+## Linting and testing
+
+- Python changes must pass `ruff check .` and `ruff format --check .`. These checks are mandatory before commits; the repository pre-commit hook enforces them.
+- Use `# noqa: RULE` only when a rule conflicts with deliberate behaviour, and briefly explain the reason.
+- Run the unit tests with `python -m unittest discover -s tests/unit` from the repository root.
 
 ## Comment guidelines
 

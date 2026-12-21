@@ -107,6 +107,12 @@ Timing is not compliant, but can be used when alone on the bus.
 
 Hardware: custom (in this repo, see `/hw/ieee488_device`)
 
+Leave J2 open for the default GPIB address `5`. Fit a jumper across J2
+before powering on or resetting the Teensy to ground pin 1
+(`1_TX1_CTX2_MISO1`) and select primary address `6`, secondary address `1`
+(`6,1` in the serial menu; `6.1` with `visatest -a`). The pin is read only
+at startup; the serial menu can still override the selected address.
+
 ![image](/hw/ieee488_device/ieee488_device_teensy_3d.png)
 (without the SD card, and without the clips on the connector, couldn't find the correct 3D shape)
 

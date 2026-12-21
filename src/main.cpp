@@ -569,6 +569,16 @@ void setup() {
     Serial.begin(115200);
     Serial.println("IEEE-488 Device");
     load_config(true);
+#ifdef teensy41
+    constexpr uint8_t address_select_pin = 1;  // 1_TX1_CTX2_MISO1, connected to J2.
+    pinMode(address_select_pin, INPUT_PULLUP);
+    delay(1);  // Let the internal pull-up settle when J2 is open.
+    if (digitalRead(address_select_pin) == LOW) {
+        cfg.primary_address = 6;
+        cfg.secondary_address = 1;
+        cfg.extended_address = true;
+    }
+#endif
 #ifdef SERIAL_MENU_TIMEOUT_S
     showConfig();
     Serial.println("Press any key to enter configuration menu, or wait for the device to start...");

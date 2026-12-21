@@ -49,6 +49,20 @@ c++ -std=c++11 -Itests/unit_c/role_mock -Iinclude src/testdevice.cpp tests/unit_
 /tmp/ieee488-test-streams
 ```
 
+Run the host startup-address regression for both firmware targets with:
+
+```sh
+(
+    set -e
+    for target in teensy41 ATmega4809; do
+        c++ -std=c++11 -D"$target" -Itests/unit_c/role_mock -Iinclude \
+            src/main.cpp src/testdevice.cpp tests/unit_c/test_startup_address.cpp \
+            -o /tmp/ieee488-test-address
+        /tmp/ieee488-test-address
+    done
+)
+```
+
 ## Command table
 
 | Code | Message | Scope/action |
