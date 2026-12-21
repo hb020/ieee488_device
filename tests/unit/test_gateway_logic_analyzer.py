@@ -10,9 +10,23 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "visatest"))
 
 from gateway_gpib_decode import (
-    GpibTrace, Poll, accepted_read, accepted_write, decode, parse, read_levels, serialized_reads, sigrok_cli,
+    GpibTrace,
+    Poll,
+    accepted_read,
+    accepted_write,
+    decode,
+    parse,
+    read_levels,
+    serialized_reads,
+    sigrok_cli,
 )
-from gateway_logic_analyzer import DEFAULT_CHANNELS, SIGNALS, LogicAnalyzer, LogicAnalyzerError, load_channel_map
+from gateway_logic_analyzer import (
+    DEFAULT_CHANNELS,
+    SIGNALS,
+    LogicAnalyzer,
+    LogicAnalyzerError,
+    load_channel_map,
+)
 from gateway_p1_common import P1Bench
 from gateway_rawrpc import IncompleteTest
 
@@ -37,9 +51,13 @@ class FakeDSView:
         method, params = args[-2], json.loads(args[-1])
         self.calls.append((method, params))
         if not self.reachable:
-            return subprocess.CompletedProcess(args, 3, "", json.dumps({"message": "DSView isn't running"}))
+            return subprocess.CompletedProcess(
+                args, 3, "", json.dumps({"message": "DSView isn't running"})
+            )
         if method in self.fail:
-            return subprocess.CompletedProcess(args, self.fail[method], "", json.dumps({"message": f"{method} failed"}))
+            return subprocess.CompletedProcess(
+                args, self.fail[method], "", json.dumps({"message": f"{method} failed"})
+            )
         result = self.reply(method, params)
         return subprocess.CompletedProcess(args, 0, json.dumps(result), "")
 
@@ -56,23 +74,48 @@ class FakeDSView:
             return {"device": self.device, "state": self.state}
         if method == "channel.list":
             limit = self.modes.get(self.values.get("channel_mode"), len(self.channels))
-            return {"channels": [{"index": i, "name": str(i), "enabled": True} for i in self.channels],
-                    "max_enabled": limit}
+            return {
+                "channels": [
+                    {"index": i, "name": str(i), "enabled": True} for i in self.channels
+                ],
+                "max_enabled": limit,
+            }
         if method == "device.list":
-            return {"devices": [{"index": i, "name": d["name"], "unique_id": str(i), "active": d is self.device}
-                                for i, d in enumerate(self.devices)]}
+            return {
+                "devices": [
+                    {
+                        "index": i,
+                        "name": d["name"],
+                        "unique_id": str(i),
+                        "active": d is self.device,
+                    }
+                    for i, d in enumerate(self.devices)
+                ]
+            }
         if method == "device.select":
             self.device = self.devices[params["index"]]
             return {"device": self.device}
         if method == "config.list":
-            return {"options": [
-                {"key": "samplerate", "choices": [1e6, 5e6, 20e6]},
-                {"key": "duration", "choices": [1.0, 10.0, 100.0, 1000.0], "rle_choices": [1000.0]},
-                {"key": "operation_mode", "choices": ["Buffer Mode", "Stream Mode"]},
-                {"key": "channel_mode", "choices": list(self.modes)},
-                {"key": "stop_option", "choices": ["Stop immediately", "Upload captured data"]},
-                {"key": "vth", "type": "number"},
-            ]}
+            return {
+                "options": [
+                    {"key": "samplerate", "choices": [1e6, 5e6, 20e6]},
+                    {
+                        "key": "duration",
+                        "choices": [1.0, 10.0, 100.0, 1000.0],
+                        "rle_choices": [1000.0],
+                    },
+                    {
+                        "key": "operation_mode",
+                        "choices": ["Buffer Mode", "Stream Mode"],
+                    },
+                    {"key": "channel_mode", "choices": list(self.modes)},
+                    {
+                        "key": "stop_option",
+                        "choices": ["Stop immediately", "Upload captured data"],
+                    },
+                    {"key": "vth", "type": "number"},
+                ]
+            }
         if method == "config.set":
             self.values.update(params)
             return {"applied": params, "values": self.values}
@@ -117,23 +160,42 @@ class FakeProcess:
 
 class ChannelMapTests(unittest.TestCase):
     def write(self, text):
-        handle = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False)
-        self.addCleanup(Path(handle.name).unlink)
-        with handle:
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as handle:
+            self.addCleanup(Path(handle.name).unlink)
             handle.write(text)
         return handle.name
 
     def test_default_is_the_reference_wiring(self):
-        self.assertEqual(load_channel_map(None), {"ATN": 0, "SRQ": 1, "IFC": 2, "NDAC": 3, "NRFD": 4, "DAV": 5,
-                                                  "EOI": 6, "REN": 7, "DIO8": 8, "DIO7": 9, "DIO6": 10, "DIO5": 11,
-                                                  "DIO4": 12, "DIO3": 13, "DIO2": 14, "DIO1": 15})
+        self.assertEqual(
+            load_channel_map(None),
+            {
+                "ATN": 0,
+                "SRQ": 1,
+                "IFC": 2,
+                "NDAC": 3,
+                "NRFD": 4,
+                "DAV": 5,
+                "EOI": 6,
+                "REN": 7,
+                "DIO8": 8,
+                "DIO7": 9,
+                "DIO6": 10,
+                "DIO5": 11,
+                "DIO4": 12,
+                "DIO3": 13,
+                "DIO2": 14,
+                "DIO1": 15,
+            },
+        )
 
     def test_override_must_map_each_signal_to_its_own_channel(self):
         shifted = {name: channel + 16 for name, channel in DEFAULT_CHANNELS.items()}
         self.assertEqual(load_channel_map(self.write(json.dumps(shifted))), shifted)
         bad = {
             "duplicate signal": '{"ATN": 0, ' + json.dumps(DEFAULT_CHANNELS)[1:],
-            "missing DIO1": json.dumps({k: v for k, v in DEFAULT_CHANNELS.items() if k != "DIO1"}),
+            "missing DIO1": json.dumps(
+                {k: v for k, v in DEFAULT_CHANNELS.items() if k != "DIO1"}
+            ),
             "unknown CLK": json.dumps({**DEFAULT_CHANNELS, "CLK": 16}),
             "more than one signal": json.dumps({**DEFAULT_CHANNELS, "DIO1": 0}),
             "nonnegative integer": json.dumps({**DEFAULT_CHANNELS, "REN": True}),
@@ -149,8 +211,13 @@ class AnalyzerTests(unittest.TestCase):
         self.directory = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.directory)
         self.dsview = FakeDSView()
-        self.analyzer = LogicAnalyzer(self.directory, dict(DEFAULT_CHANNELS), runner=self.dsview,
-                                      executable="dsview-ctl", arm_delay=0)
+        self.analyzer = LogicAnalyzer(
+            self.directory,
+            dict(DEFAULT_CHANNELS),
+            runner=self.dsview,
+            executable="dsview-ctl",
+            arm_delay=0,
+        )
         self.analyzer.group = 23
 
     def test_preflight_labels_mapped_channels_and_refuses_unusable_setups(self):
@@ -165,15 +232,22 @@ class AnalyzerTests(unittest.TestCase):
         ):
             dsview = FakeDSView()
             change(dsview)
-            analyzer = LogicAnalyzer(self.directory, dict(DEFAULT_CHANNELS), runner=dsview, executable="x")
-            with self.subTest(message), self.assertRaisesRegex(LogicAnalyzerError, message):
+            analyzer = LogicAnalyzer(
+                self.directory, dict(DEFAULT_CHANNELS), runner=dsview, executable="x"
+            )
+            with (
+                self.subTest(message),
+                self.assertRaisesRegex(LogicAnalyzerError, message),
+            ):
                 analyzer.preflight()
             self.assertNotIn("channel.set", dsview.methods())
 
     def test_window_stops_its_running_capture_and_exports_a_complete_trace(self):
         with self.analyzer.window("B.6.27 read timeout") as window:
             self.assertEqual(self.dsview.methods()[-1], "capture.start")
-        self.assertEqual(self.dsview.methods()[-3:], ["capture.status", "capture.stop", "export"])
+        self.assertEqual(
+            self.dsview.methods()[-3:], ["capture.status", "capture.stop", "export"]
+        )
         self.assertTrue(window.complete)
         self.assertRegex(window.path.name, r"^test-23-01-B-6-27-read-timeout-.*\.vcd$")
         self.analyzer.require(window)
@@ -194,18 +268,24 @@ class AnalyzerTests(unittest.TestCase):
 
     def test_tool_failure_never_masks_the_tests_own_failure(self):
         self.dsview.fail["export"] = 1
-        with self.assertRaisesRegex(AssertionError, "bus check"):
-            with self.analyzer.window("failing"):
-                raise AssertionError("bus check")
-        with self.assertRaisesRegex(LogicAnalyzerError, "export failed"):
-            with self.analyzer.window("passing"):
-                pass
+        with (
+            self.assertRaisesRegex(AssertionError, "bus check"),
+            self.analyzer.window("failing"),
+        ):
+            raise AssertionError("bus check")
+        with (
+            self.assertRaisesRegex(LogicAnalyzerError, "export failed"),
+            self.analyzer.window("passing"),
+        ):
+            pass
         self.assertEqual(list(self.directory.iterdir()), [])
         self.dsview.fail = {"capture.start": 3}
         ran = []
-        with self.assertRaisesRegex(LogicAnalyzerError, "--control or --headless"):
-            with self.analyzer.window("not started"):
-                ran.append(True)
+        with (
+            self.assertRaisesRegex(LogicAnalyzerError, "--control or --headless"),
+            self.analyzer.window("not started"),
+        ):
+            ran.append(True)
         self.assertEqual(ran, [])
 
     def auto(self, process_exits=None):
@@ -214,8 +294,17 @@ class AnalyzerTests(unittest.TestCase):
         def launch(args, **kwargs):
             launched.append(args)
             return FakeProcess(self.dsview, process_exits)
-        analyzer = LogicAnalyzer(self.directory, dict(DEFAULT_CHANNELS), runner=self.dsview, executable="dsview-ctl",
-                                 control="auto", launcher=launch, dsview="DSView", poll_interval=0)
+
+        analyzer = LogicAnalyzer(
+            self.directory,
+            dict(DEFAULT_CHANNELS),
+            runner=self.dsview,
+            executable="dsview-ctl",
+            control="auto",
+            launcher=launch,
+            dsview="DSView",
+            poll_interval=0,
+        )
         return analyzer, launched
 
     def test_auto_starts_selects_configures_and_quits_dsview(self):
@@ -223,16 +312,26 @@ class AnalyzerTests(unittest.TestCase):
         self.dsview.devices = [demo, self.dsview.device]
         self.dsview.device = demo
         self.dsview.reachable = False
-        self.dsview.modes = {"Use 32 Channels (Max 10MHz)": 8, "Use 16 Channels (Max 20MHz)": 16}
+        self.dsview.modes = {
+            "Use 32 Channels (Max 10MHz)": 8,
+            "Use 16 Channels (Max 20MHz)": 16,
+        }
         self.dsview.values["channel_mode"] = "Use 32 Channels (Max 10MHz)"
         analyzer, launched = self.auto()
         analyzer.preflight()
         self.assertEqual(launched, [["DSView", "--headless"]])
         self.assertEqual(self.dsview.device["type"], "hardware")
-        self.assertEqual(self.dsview.values, {"operation_mode": "Stream Mode",
-                                              "channel_mode": "Use 16 Channels (Max 20MHz)",
-                                              "stop_option": "Upload captured data", "vth": 1.4,
-                                              "samplerate": 20e6, "duration": 100.0})
+        self.assertEqual(
+            self.dsview.values,
+            {
+                "operation_mode": "Stream Mode",
+                "channel_mode": "Use 16 Channels (Max 20MHz)",
+                "stop_option": "Upload captured data",
+                "vth": 1.4,
+                "samplerate": 20e6,
+                "duration": 100.0,
+            },
+        )
         self.assertIn(("channel.set", {"index": 15, "name": "DIO1"}), self.dsview.calls)
         process = analyzer.process
         analyzer.close()
@@ -249,12 +348,14 @@ class AnalyzerTests(unittest.TestCase):
         self.assertNotIn("server.quit", self.dsview.methods())
         self.dsview.reachable = False
         analyzer, launched = self.auto(process_exits=2)
-        with self.assertRaisesRegex(LogicAnalyzerError, "another DSView serves the control socket"):
+        with self.assertRaisesRegex(
+            LogicAnalyzerError, "another DSView serves the control socket"
+        ):
             analyzer.preflight()
         self.assertIsNone(analyzer.process)
 
     def test_bench_case_requires_a_covering_trace_but_keeps_failures(self):
-        bench = P1Bench(None, "gw", "gpib0", ["1"], None, {})
+        bench = P1Bench(None, "gw", "gpib0", ["1"], {})
         bench.logic = self.analyzer
         bench.case("pass", lambda: None)
         self.dsview.ends_early = True
@@ -262,9 +363,22 @@ class AnalyzerTests(unittest.TestCase):
 
         def fail():
             raise AssertionError("wrong")
-        bench.case("uncovered failure", fail)
-        self.assertEqual((bench.report.passed, bench.report.incomplete, bench.report.failed), (1, 1, 1))
+
+        bench.tshark = unittest.mock.Mock(path=Path("net.pcapng"))
+        bench.console_streams = {"1": unittest.mock.Mock(path=Path("console-1.log"))}
+        with self.assertLogs("gateway_rawrpc", level="ERROR") as logs:
+            bench.case("uncovered failure", fail)
+        self.assertEqual(
+            (bench.report.passed, bench.report.incomplete, bench.report.failed),
+            (1, 1, 1),
+        )
         self.assertEqual(len(self.analyzer.windows), 3)
+        # A failure names the case's own trace and the test's network capture and console logs.
+        self.assertIn(
+            f"FAIL uncovered failure: wrong [evidence: GPIB trace {self.analyzer.windows[2].path}; "
+            "network capture net.pcapng; console 1 log console-1.log]",
+            logs.output[0],
+        )
 
 
 def sigrok_output(*items):
@@ -280,7 +394,11 @@ def sigrok_output(*items):
 
 def trace(*items, srq=None):
     """A decoded trace; `srq` lists (sample, level) SRQ changes, item n spanning samples 100n to 100n + 50."""
-    return GpibTrace(Path("t.vcd"), parse(sigrok_output(*items)), levels=None if srq is None else {"SRQ": srq})
+    return GpibTrace(
+        Path("t.vcd"),
+        parse(sigrok_output(*items)),
+        levels=None if srq is None else {"SRQ": srq},
+    )
 
 
 def handshake_vcd(path, frames):
@@ -322,10 +440,34 @@ class GpibDecodeTests(unittest.TestCase):
 
             def runner(args, **kwargs):
                 calls.append(args)
-                return subprocess.CompletedProcess(args, 0, sigrok_output(
-                    "/3f", "/40", "/25", "52", "41", "57", "3f", "20!", "/3f", "/5f",  # write "RAW? " to 5
-                    "/18", "/45", "41!", "/19", "/5f",  # serial poll of 5: RQS and MAV
-                    "/3f", "/40", "/25", "/68", "04", "/3f"))  # data to 5,8 only
+                return subprocess.CompletedProcess(
+                    args,
+                    0,
+                    sigrok_output(
+                        "/3f",
+                        "/40",
+                        "/25",
+                        "52",
+                        "41",
+                        "57",
+                        "3f",
+                        "20!",
+                        "/3f",
+                        "/5f",  # write "RAW? " to 5
+                        "/18",
+                        "/45",
+                        "41!",
+                        "/19",
+                        "/5f",  # serial poll of 5: RQS and MAV
+                        "/3f",
+                        "/40",
+                        "/25",
+                        "/68",
+                        "04",
+                        "/3f",
+                    ),
+                )  # data to 5,8 only
+
             result = decode(path, 20e6, executable="sigrok-cli", runner=runner)
         self.assertIn("vcd:downsample=50:skip=0", calls[0])
         self.assertIn("ieee488:dio1=DIO1", calls[0][calls[0].index("-P") + 1])
@@ -333,28 +475,42 @@ class GpibDecodeTests(unittest.TestCase):
         self.assertTrue(result.sent_to("5")[-1].eoi)
         self.assertEqual(result.polls(), [((5, None), 0x41)])
         self.assertEqual(bytes(b.value for b in result.sent_to("5,8")), b"\x04")
-        self.assertEqual(result.commands()[-1], (0x3f, frozenset()))
+        self.assertEqual(result.commands()[-1], (0x3F, frozenset()))
 
     def test_missing_tool_or_failed_decode_leaves_checks_incomplete(self):
-        failed = lambda args, **kw: subprocess.CompletedProcess(args, 1, "", "vcd: parse error")
+        failed = lambda args, **kw: subprocess.CompletedProcess(
+            args, 1, "", "vcd: parse error"
+        )
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "t.vcd"
             path.write_text("")
             with self.assertRaisesRegex(IncompleteTest, "parse error"):
                 decode(path, 20e6, executable="sigrok-cli", runner=failed)
-            with unittest.mock.patch("gateway_gpib_decode.sigrok_cli", return_value=None), \
-                    self.assertRaisesRegex(IncompleteTest, "sigrok-cli not found"):
+            with (
+                unittest.mock.patch(
+                    "gateway_gpib_decode.sigrok_cli", return_value=None
+                ),
+                self.assertRaisesRegex(IncompleteTest, "sigrok-cli not found"),
+            ):
                 decode(path, 20e6)
 
     def test_line_levels_are_read_from_dsview_vcd_value_changes(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "t.vcd"
-            path.write_text("$timescale 1 ns $end\n$var wire 1 ! ATN $end\n$var wire 1 \" SRQ $end\n"
-                            "$enddefinitions $end\n#0 1! 1\"\n#150 0\" 0!\n#200 0\"\n#400 x\"\n")
-            self.assertEqual(read_levels(path, {"SRQ", "REN"}), {"SRQ": [(0, 1), (150, 0), (400, 1)]})
-            self.assertEqual(GpibTrace(path, [], ticks_per_sample=50).assertions("SRQ"), 1)
+            path.write_text(
+                '$timescale 1 ns $end\n$var wire 1 ! ATN $end\n$var wire 1 " SRQ $end\n'
+                '$enddefinitions $end\n#0 1! 1"\n#150 0" 0!\n#200 0"\n#400 x"\n'
+            )
+            self.assertEqual(
+                read_levels(path, {"SRQ", "REN"}), {"SRQ": [(0, 1), (150, 0), (400, 1)]}
+            )
+            self.assertEqual(
+                GpibTrace(path, [], ticks_per_sample=50).assertions("SRQ"), 1
+            )
             self.assertTrue(GpibTrace(path, [], ticks_per_sample=50).asserted("SRQ", 3))
-            self.assertFalse(GpibTrace(path, [], ticks_per_sample=50).asserted("SRQ", 8))
+            self.assertFalse(
+                GpibTrace(path, [], ticks_per_sample=50).asserted("SRQ", 8)
+            )
             with self.assertRaisesRegex(IncompleteTest, "no REN signal"):
                 GpibTrace(path, []).levels("REN")
 
@@ -367,15 +523,21 @@ class GpibDecodeTests(unittest.TestCase):
         self.assertEqual(held.srq_polls(), [Poll((5, None), 0x41, True, True)])
 
     def test_partial_counts_come_from_accepted_bus_bytes(self):
-        write = trace("/3f", "/40", "/25", "52", "41", "57", "3f", "20", "00", "01", "02")
+        write = trace(
+            "/3f", "/40", "/25", "52", "41", "57", "3f", "20", "00", "01", "02"
+        )
         self.assertEqual(accepted_write(write, "5", b"RAW? " + bytes(range(96))), 8)
         self.assertEqual(accepted_write(write, "5", bytes(range(96)), lead=b"RAW? "), 3)
         with self.assertRaisesRegex(AssertionError, "EOI"):
-            accepted_write(trace("/3f", "/25", "52", "41", "57", "3f", "20", "00!"), "5", b"RAW? " + bytes(range(96)))
+            accepted_write(
+                trace("/3f", "/25", "52", "41", "57", "3f", "20", "00!"),
+                "5",
+                b"RAW? " + bytes(range(96)),
+            )
         with self.assertRaisesRegex(AssertionError, "no b'RAW"):
             accepted_write(trace("/25", "00"), "5", bytes(range(9)), lead=b"RAW? ")
         read = trace("/3f", "/20", "/45", "0b", "30")
-        self.assertEqual(accepted_read(read, "5", bytes([0x0b, 0x30, 0x55])), 2)
+        self.assertEqual(accepted_read(read, "5", bytes([0x0B, 0x30, 0x55])), 2)
         with self.assertRaisesRegex(AssertionError, "not a prefix"):
             accepted_read(read, "5", b"\x0b\x31")
 
@@ -391,14 +553,31 @@ class GpibDecodeTests(unittest.TestCase):
     def test_real_sigrok_cli_decodes_a_dsview_style_vcd(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "t.vcd"
-            handshake_vcd(path, [(True, False, 0x3F), (True, False, 0x25), (False, False, 0x41),
-                                 (False, True, 0x0A), (True, False, 0x18, True), (True, False, 0x45),
-                                 (False, True, 0x50, False), (True, False, 0x19)])
+            handshake_vcd(
+                path,
+                [
+                    (True, False, 0x3F),
+                    (True, False, 0x25),
+                    (False, False, 0x41),
+                    (False, True, 0x0A),
+                    (True, False, 0x18, True),
+                    (True, False, 0x45),
+                    (False, True, 0x50, False),
+                    (True, False, 0x19),
+                ],
+            )
             result = decode(path, 20e6)
             self.assertEqual(result.srq_polls(), [Poll((5, None), 0x50, True, False)])
             self.assertEqual(result.assertions("SRQ"), 1)
-        self.assertEqual([(b.value, b.atn, b.eoi) for b in result.raw][:4],
-                         [(0x3F, True, False), (0x25, True, False), (0x41, False, False), (0x0A, False, True)])
+        self.assertEqual(
+            [(b.value, b.atn, b.eoi) for b in result.raw][:4],
+            [
+                (0x3F, True, False),
+                (0x25, True, False),
+                (0x41, False, False),
+                (0x0A, False, True),
+            ],
+        )
         self.assertEqual(bytes(b.value for b in result.sent_to("5")), b"A\n")
         self.assertEqual(result.polls(), [((5, None), 0x50)])
         # Frames take 5 µs after 1 µs idle: DAV of byte 6 (the status byte) runs from 32 to 34 µs, samples 640-680.
@@ -411,9 +590,15 @@ class DecodedBenchTests(unittest.TestCase):
     def setUp(self):
         directory = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, directory)
-        analyzer = LogicAnalyzer(directory, dict(DEFAULT_CHANNELS), runner=FakeDSView(), executable="x", arm_delay=0)
+        analyzer = LogicAnalyzer(
+            directory,
+            dict(DEFAULT_CHANNELS),
+            runner=FakeDSView(),
+            executable="x",
+            arm_delay=0,
+        )
         analyzer.group = 25
-        self.bench = P1Bench(None, "gw", "gpib0", ["5"], None, {})
+        self.bench = P1Bench(None, "gw", "gpib0", ["5"], {})
         self.bench.logic = analyzer
         self.decoded = trace("/3f", "/40", "/25", "52", "41", "57")
         self.bench.decoder = lambda path, rate: self.decoded
@@ -425,18 +610,28 @@ class DecodedBenchTests(unittest.TestCase):
     def run_partial(self, actual):
         count = lambda t: accepted_write(t, "5", b"RAW? ")
         with self.assertLogs("gateway_rawrpc", level="INFO") as logs:
-            self.bench.case("partial", lambda: self.bench.partial("partial-timeout-write", actual, count=count))
+            self.bench.case(
+                "partial",
+                lambda: self.bench.partial(
+                    "partial-timeout-write", actual, count=count
+                ),
+            )
         return "\n".join(logs.output)
 
     def test_decoded_count_completes_a_partial_without_a_manifest_entry(self):
         self.assertIn("decoded trace shows 3 accepted bytes", self.run_partial(3))
         self.assertEqual(self.outcomes(), (1, 0, 0))
-        self.assertIn("trace records 3 accepted bytes, RPC returned 4", self.run_partial(4))
+        self.assertIn(
+            "trace records 3 accepted bytes, RPC returned 4", self.run_partial(4)
+        )
         self.assertEqual(self.outcomes(), (1, 1, 0))
 
-    def test_without_a_decoded_trace_the_partial_and_later_evidence_stay_incomplete(self):
+    def test_without_a_decoded_trace_the_partial_and_later_evidence_stay_incomplete(
+        self,
+    ):
         def missing(path, rate):
             raise IncompleteTest("sigrok-cli not found")
+
         self.bench.decoder = missing
         self.assertIn("sigrok-cli not found", self.run_partial(3))
         self.bench.logic = None
@@ -445,14 +640,25 @@ class DecodedBenchTests(unittest.TestCase):
 
     def test_a_later_evidence_case_uses_the_decoded_result(self):
         self.decoded = trace("/3f", "/20", "/45", "52", "41", "57!")
-        order = lambda: self.bench.evidence("same-target-order", "review",
-                                            measured=self.bench.bus_result("same-target-order", "review"))
+        order = lambda: self.bench.evidence(
+            "same-target-order",
+            "review",
+            measured=self.bench.bus_result("same-target-order", "review"),
+        )
         with self.assertLogs("gateway_rawrpc", level="INFO"):
-            self.bench.case("reads", lambda: self.bench.bus_check(
-                "same-target-order", lambda t: serialized_reads(t, "5", b"RAW", [3])))
+            self.bench.case(
+                "reads",
+                lambda: self.bench.bus_check(
+                    "same-target-order", lambda t: serialized_reads(t, "5", b"RAW", [3])
+                ),
+            )
             self.bench.case("order", order, bus=False)
-            self.bench.case("bad reads", lambda: self.bench.bus_check(
-                "same-target-order", lambda t: serialized_reads(t, "5", b"RAX", [3])))
+            self.bench.case(
+                "bad reads",
+                lambda: self.bench.bus_check(
+                    "same-target-order", lambda t: serialized_reads(t, "5", b"RAX", [3])
+                ),
+            )
             self.bench.case("order", order, bus=False)
         self.assertEqual(self.outcomes(), (2, 2, 0))
         self.assertEqual(len(self.bench.logic.windows), 2)
@@ -467,10 +673,13 @@ class DecodedBenchTests(unittest.TestCase):
 
         def stopped():
             raise IncompleteTest("requires 2 distinct addressed IEEE-488.1 requesters")
+
         with self.assertLogs("gateway_rawrpc", level="INFO"):
             self.bench.case("overlap", stopped, checks=("overlap",))
-        self.assertIn("case 'overlap' was INCOMPLETE before its trace could be checked: requires 2 distinct",
-                      reason("overlap"))
+        self.assertIn(
+            "case 'overlap' was INCOMPLETE before its trace could be checked: requires 2 distinct",
+            reason("overlap"),
+        )
         self.assertIn("no case produced a decoded result", reason("never-run"))
         self.bench.logic = None
         self.assertIn("run with --logic-analyzer", reason("never-run"))

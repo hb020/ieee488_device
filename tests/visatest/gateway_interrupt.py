@@ -12,9 +12,17 @@ from contextlib import ExitStack, contextmanager, nullcontext
 from gateway_gpib_decode import GpibTrace, parse_address
 from gateway_p1_common import BenchUnsafe, P1Bench, require_error
 from gateway_rawrpc import (
-    IncompleteTest, READ_CHR, READ_END, RpcError, Vxi11Error, XdrReader, bus_status, expect_read, fixture_id, write_all,
+    READ_CHR,
+    READ_END,
+    IncompleteTest,
+    RpcError,
+    Vxi11Error,
+    XdrReader,
+    bus_status,
+    expect_read,
+    fixture_id,
+    write_all,
 )
-
 
 _PROGRAM = 0x0607B1
 _WAIT = 3.0
@@ -48,7 +56,11 @@ def identify_srq_peers(p: P1Bench) -> tuple[list[str], tuple[str, bytes] | None]
                 fixtures.append(address)
                 continue
             fields = identity.upper().split(b",")
-            if len(fields) >= 2 and fields[0] == b"HEWLETT-PACKARD" and fields[1] in (b"66332A", b"6634B"):
+            if (
+                len(fields) >= 2
+                and fields[0] == b"HEWLETT-PACKARD"
+                and fields[1] in (b"66332A", b"6634B")
+            ):
                 model = fields[1]
             else:
                 if not identity:
@@ -61,9 +73,13 @@ def identify_srq_peers(p: P1Bench) -> tuple[list[str], tuple[str, bytes] | None]
                 model = b"HP859"
             if hp_peer is None:
                 hp_peer = address, model
-            p.logger.info(f"{address}: identified SRQ peer {identity.decode('ascii', errors='backslashreplace')}")
+            p.logger.info(
+                f"{address}: identified SRQ peer {identity.decode('ascii', errors='backslashreplace')}"
+            )
     if not fixtures:
-        raise IncompleteTest("add an ieee488_device firmware fixture address with -a for test 24")
+        raise IncompleteTest(
+            "add an ieee488_device firmware fixture address with -a for test 24"
+        )
     return fixtures, hp_peer
 
 
@@ -72,7 +88,9 @@ def _handle(record: bytes) -> bytes:
     r.uint()  # xid: a one-way call, never replied to
     header = tuple(r.uint() for _ in range(5))
     if header != (0, 2, _PROGRAM, 1, 30):
-        raise RpcError(f"Expected RPC v2 CALL to DEVICE_INTR v1 device_intr_srq; got {header}")
+        raise RpcError(
+            f"Expected RPC v2 CALL to DEVICE_INTR v1 device_intr_srq; got {header}"
+        )
     for _ in range(2):  # opaque_auth credential and verifier
         r.uint()
         r.opaque()
@@ -103,7 +121,7 @@ def _record(sock):
 
     record = bytearray()
     for _ in range(64):
-        marker, = struct.unpack(">I", exact(4))
+        (marker,) = struct.unpack(">I", exact(4))
         size = marker & 0x7FFFFFFF
         if size > _MAX_RECORD - len(record):
             raise RpcError("Interrupt RPC record exceeds receiver limit")
@@ -133,7 +151,9 @@ class _Callbacks:
                 record = _record(self.sock)
             handle = _handle(record)
             if not missing[handle]:
-                raise AssertionError(f"Unexpected interrupt handle {handle!r}; still expected {dict(missing)}")
+                raise AssertionError(
+                    f"Unexpected interrupt handle {handle!r}; still expected {dict(missing)}"
+                )
             missing[handle] -= 1
             if not missing[handle]:
                 del missing[handle]
@@ -141,8 +161,10 @@ class _Callbacks:
                 deadline = time.monotonic() + quiet
         if missing:
             if self.udp:
-                raise IncompleteTest(f"Missing UDP callback(s) {dict(missing)}; allow gateway-to-host UDP and "
-                                      "check the capture for packet loss")
+                raise IncompleteTest(
+                    f"Missing UDP callback(s) {dict(missing)}; allow gateway-to-host UDP and "
+                    "check the capture for packet loss"
+                )
             raise AssertionError(f"Missing interrupt callback(s): {dict(missing)}")
 
 
@@ -151,8 +173,12 @@ def _endpoint(core, udp=False):
     # Use the *connected* core's route, not a wildcard, DNS or a user-supplied callback address.
     core_sock = core.rpc.sock
     if core_sock.family != socket.AF_INET:
-        raise IncompleteTest("interrupt callbacks require an IPv4 core connection; connect to the gateway over IPv4")
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM if udp else socket.SOCK_STREAM) as listener:
+        raise IncompleteTest(
+            "interrupt callbacks require an IPv4 core connection; connect to the gateway over IPv4"
+        )
+    with socket.socket(
+        socket.AF_INET, socket.SOCK_DGRAM if udp else socket.SOCK_STREAM
+    ) as listener:
         listener.bind((core_sock.getsockname()[0], 0))
         if not udp:
             listener.listen(1)
@@ -173,7 +199,9 @@ def _restore(operation, *args, **kwargs):
     try:
         operation(*args, **kwargs)
     except (AssertionError, OSError, RpcError, Vxi11Error) as exc:
-        raise BenchUnsafe(f"Interrupt test cleanup could not confirm {operation.__name__}: {exc}") from exc
+        raise BenchUnsafe(
+            f"Interrupt test cleanup could not confirm {operation.__name__}: {exc}"
+        ) from exc
 
 
 def _destroy(core):
@@ -196,7 +224,9 @@ def _channel(core, endpoint, udp=False):
     listener, gateway = endpoint
     error = core.create_intr_chan(*listener.getsockname(), family=int(udp))
     if udp and error == 8:
-        logging.getLogger(__name__).info("Optional UDP interrupt transport unsupported (error 8)")
+        logging.getLogger(__name__).info(
+            "Optional UDP interrupt transport unsupported (error 8)"
+        )
         yield None
         return
     require_error(error, 0, "create_intr_chan(UDP)" if udp else "create_intr_chan(TCP)")
@@ -224,14 +254,18 @@ def _setup(p):
     require_error(core.destroy_intr_chan(), 6, "destroy_intr_chan without channel")
     with _endpoint(core) as endpoint:
         listener, _ = endpoint
-        for unsupported in (dict(family=2), dict(program=_PROGRAM + 1), dict(version=2)):
+        for unsupported in ({"family": 2}, {"program": _PROGRAM + 1}, {"version": 2}):
             _reject_create(core, listener.getsockname(), 8, **unsupported)
         # Reserve a port on our own core-facing IP, deliberately without listening.
         with socket.socket() as reserved:
             reserved.bind((listener.getsockname()[0], 0))
             _reject_create(core, reserved.getsockname(), 6)
         with _channel(core, endpoint) as callbacks:
-            require_error(core.create_intr_chan(*listener.getsockname()), 29, "duplicate create_intr_chan")
+            require_error(
+                core.create_intr_chan(*listener.getsockname()),
+                29,
+                "duplicate create_intr_chan",
+            )
             callbacks.expect()
         require_error(core.destroy_intr_chan(), 6, "destroy_intr_chan after destroy")
 
@@ -247,16 +281,20 @@ def _level(core, interface, expected):
         time.sleep(0.01)
 
 
-def _poll(core, lid, expected, *, mask=0xff):
+def _poll(core, lid, expected, *, mask=0xFF):
     error, stb = core.readstb(lid)
     require_error(error, 0, f"device_readstb link {lid}")
     if stb & mask != expected:
-        masked = f" under mask {mask:#04x}" if mask != 0xff else ""
-        raise AssertionError(f"Serial poll link {lid}: expected {expected:#04x}{masked}, got {stb:#04x}")
+        masked = f" under mask {mask:#04x}" if mask != 0xFF else ""
+        raise AssertionError(
+            f"Serial poll link {lid}: expected {expected:#04x}{masked}, got {stb:#04x}"
+        )
 
 
 def _enable(core, lid, handle, enabled=True):
-    require_error(core.enable_srq(lid, enabled, handle), 0, f"device_enable_srq({lid}, {enabled})")
+    require_error(
+        core.enable_srq(lid, enabled, handle), 0, f"device_enable_srq({lid}, {enabled})"
+    )
 
 
 def _raise(core, interface, lid):
@@ -268,8 +306,10 @@ def _raise(core, interface, lid):
 def _fixtures(p, count, hp_peer=None):
     addresses = list({fixture_id(addr): addr for addr in p.addresses}.values())
     if len(addresses) + (hp_peer is not None) < count:
-        raise IncompleteTest(f"requires {count} distinct addressed IEEE-488.1 requesters; add another fixture "
-                              "or supported HP peer and include its address with -a")
+        raise IncompleteTest(
+            f"requires {count} distinct addressed IEEE-488.1 requesters; add another fixture "
+            "or supported HP peer and include its address with -a"
+        )
     core = p.core
     with p.interface_link() as interface, ExitStack() as links, ExitStack() as reset:
         peers = []
@@ -289,7 +329,11 @@ def _fixtures(p, count, hp_peer=None):
             link = links.enter_context(p.peer(address))
             lid = link.lid
             # Use the same SRQ stimuli as the VISA SRQ tests, without resetting the instrument.
-            clear = (b"RQS 0\n", b"CLS\n") if model == b"HP859" else (b"*SRE 0\n", b"*CLS\n")
+            clear = (
+                (b"RQS 0\n", b"CLS\n")
+                if model == b"HP859"
+                else (b"*SRE 0\n", b"*CLS\n")
+            )
             reset.callback(_restore, _enable, core, lid, b"", False)
             for command in reversed(clear):
                 reset.callback(_restore, write_all, core, lid, command, end=True)
@@ -319,36 +363,65 @@ def _serial_poll(p):
         with _pending_id(core, address, lid):
             error, _ = core.readstb(interface)
             if p.tshark is not None:
-                p.tshark.note_call("interrupt.serial_poll_trace: interface poll", core.rpc, 13, interface, 8)
+                p.tshark.note_call(
+                    "interrupt.serial_poll_trace: interface poll",
+                    core.rpc,
+                    13,
+                    interface,
+                    8,
+                )
             require_error(error, 8, "device_readstb(interface) while SRQ high")
             _level(core, interface, 1)
             _poll(core, lid, 0x41)
             _level(core, interface, 0)
             _poll(core, lid, 0x01)
         _poll(core, lid, 0)
-    p.bus_check("interrupt.serial_poll_sequence", lambda trace: _poll_sequence(trace, address))
+    p.bus_check(
+        "interrupt.serial_poll_sequence", lambda trace: _poll_sequence(trace, address)
+    )
     # IEEE 488.1 SR: the requester holds SRQ until polled, and releases it as it sends the RQS status byte.
-    p.bus_check("interrupt.serial_poll_srq", lambda trace: _srq_sequence(
-        trace, "serial poll", [(False, False), (True, False), (False, False), (False, False)], assertions=1))
+    p.bus_check(
+        "interrupt.serial_poll_srq",
+        lambda trace: _srq_sequence(
+            trace,
+            "serial poll",
+            [(False, False), (True, False), (False, False), (False, False)],
+            assertions=1,
+        ),
+    )
 
 
-def _srq_sequence(trace: GpibTrace, label: str, expected: list[tuple[bool, bool]], *,
-                  assertions: int | None = None, talkers: list[str] | None = None) -> None:
+def _srq_sequence(
+    trace: GpibTrace,
+    label: str,
+    expected: list[tuple[bool, bool]],
+    *,
+    assertions: int | None = None,
+    talkers: list[str] | None = None,
+) -> None:
     """Compare SRQ before and after each decoded serial poll, and optionally the SRQ assertion count."""
     polls = trace.srq_polls()
     actual = [(poll.srq_before, poll.srq_after) for poll in polls]
 
     def shown(pairs):
-        return ", ".join(f"{'H' if before else 'L'}{'H' if after else 'L'}" for before, after in pairs)
+        return ", ".join(
+            f"{'H' if before else 'L'}{'H' if after else 'L'}"
+            for before, after in pairs
+        )
+
     if actual != expected:
-        raise AssertionError(f"{label}: SRQ before/after each poll is [{shown(actual)}], expected [{shown(expected)}] "
-                             "(H = asserted)")
+        raise AssertionError(
+            f"{label}: SRQ before/after each poll is [{shown(actual)}], expected [{shown(expected)}] "
+            "(H = asserted)"
+        )
     if talkers is not None:
         polled = [poll.talker for poll in polls]
         if polled != [parse_address(address) for address in talkers]:
             raise AssertionError(f"{label}: polled {polled}, expected {talkers}")
     if assertions is not None and (count := trace.assertions("SRQ")) != assertions:
-        raise AssertionError(f"{label}: SRQ asserted {count} times, expected {assertions}")
+        raise AssertionError(
+            f"{label}: SRQ asserted {count} times, expected {assertions}"
+        )
 
 
 def _poll_sequence(trace: GpibTrace, address: str) -> None:
@@ -357,10 +430,18 @@ def _poll_sequence(trace: GpibTrace, address: str) -> None:
     expected = [(device, status) for status in (0x00, 0x41, 0x01, 0x00)]
     polls = trace.polls()
     if polls != expected:
+
         def name(talker):
-            return "?" if talker is None else ",".join(str(part) for part in talker if part is not None)
+            return (
+                "?"
+                if talker is None
+                else ",".join(str(part) for part in talker if part is not None)
+            )
+
         shown = ", ".join(f"{name(talker)}: {status:02x}" for talker, status in polls)
-        raise AssertionError(f"decoded serial polls are [{shown}], expected {address}: 00, 41, 01, 00")
+        raise AssertionError(
+            f"decoded serial polls are [{shown}], expected {address}: 00, 41, 01, 00"
+        )
 
 
 def _gates(p):
@@ -401,16 +482,24 @@ def _gates(p):
             _raise(core, interface, lid)
             rx.expect(_A)
     # Five requests, four acknowledged by a poll; the last is cleared by *CLS on exit.
-    p.bus_check("interrupt.gates_srq", lambda trace: _srq_sequence(
-        trace, "SRQ gates", [(True, False)] * 4, assertions=5))
+    p.bus_check(
+        "interrupt.gates_srq",
+        lambda trace: _srq_sequence(
+            trace, "SRQ gates", [(True, False)] * 4, assertions=5
+        ),
+    )
 
 
 def _overlap(p, hp_peer=None):
     core = p.core
-    with _fixtures(p, 2, hp_peer) as (interface, peers), _endpoint(core) as endpoint, _channel(core, endpoint) as rx:
+    with (
+        _fixtures(p, 2, hp_peer) as (interface, peers),
+        _endpoint(core) as endpoint,
+        _channel(core, endpoint) as rx,
+    ):
         (address_a, a), (address_b, b) = peers
         hp_model = hp_peer[1] if hp_peer and address_b == hp_peer[0] else None
-        mask = _RQS if hp_model else 0xff
+        mask = _RQS if hp_model else 0xFF
         stimulus = b"SRQ\n"
         if hp_model == b"HP859":
             write_all(core, b, b"RQS 40\n", end=True)
@@ -425,7 +514,9 @@ def _overlap(p, hp_peer=None):
         _enable(core, interface, _INTERFACE)
         rx.expect()
         _raise(core, interface, a)
-        rx.expect(_A, _B, _INTERFACE)  # One per enabled link, irrespective of order or requester.
+        rx.expect(
+            _A, _B, _INTERFACE
+        )  # One per enabled link, irrespective of order or requester.
         _enable(core, interface, _INTERFACE, False)
         _poll(core, b, 0, mask=mask)
         _level(core, interface, 1)
@@ -456,14 +547,38 @@ def _overlap(p, hp_peer=None):
         _level(core, interface, 0)
         rx.expect()
     # A's acknowledged poll must leave SRQ asserted by B until B itself is polled.
-    p.bus_check("interrupt.overlap_srq", lambda trace: _srq_sequence(
-        trace, "two requesters",
-        [(True, True), (True, True), (True, True), (True, False), (False, False), (True, True), (True, False)],
-        talkers=[address_b, address_a, address_a, address_b, address_b, address_a, address_b]))
+    p.bus_check(
+        "interrupt.overlap_srq",
+        lambda trace: _srq_sequence(
+            trace,
+            "two requesters",
+            [
+                (True, True),
+                (True, True),
+                (True, True),
+                (True, False),
+                (False, False),
+                (True, True),
+                (True, False),
+            ],
+            talkers=[
+                address_b,
+                address_a,
+                address_a,
+                address_b,
+                address_b,
+                address_a,
+                address_b,
+            ],
+        ),
+    )
 
 
 def _udp(p):
-    with _endpoint(p.core, udp=True) as endpoint, _channel(p.core, endpoint, udp=True) as rx:
+    with (
+        _endpoint(p.core, udp=True) as endpoint,
+        _channel(p.core, endpoint, udp=True) as rx,
+    ):
         if rx is not None:
             with _fixtures(p, 1) as (interface, peers):
                 _, lid = peers[0]
@@ -482,27 +597,51 @@ def run_interrupt(p: P1Bench, hp_peer: tuple[str, bytes] | None = None) -> None:
         with p.interface_link() as link:
             require_error(p.core.readstb(link.lid)[0], 8, "device_readstb(interface)")
 
-    p.case("VXI-11 B.2.9–10/B.6.82–92 TCP callback channel lifecycle and setup errors", lambda: _setup(p))
+    p.case(
+        "VXI-11 B.2.9–10/B.6.82–92 TCP callback channel lifecycle and setup errors",
+        lambda: _setup(p),
+    )
     p.case("VXI-11.2 B.4.17 interface-link poll rejection", interface_poll)
-    p.case("VXI-11 B.6.31/VXI-11.2 B.4.16–17 full serial-poll byte and acknowledgement", lambda: _serial_poll(p),
-           checks=("interrupt.serial_poll_sequence", "interrupt.serial_poll_srq"))
-    p.case("VXI-11.2 B.4.13–15 TCP SRQ enable/channel gates and exact handles", lambda: _gates(p),
-           checks=("interrupt.gates_srq",))
-    p.case("VXI-11 B.6.110–111/VXI-11.2 B.4.13–16 two requesters and per-link counts", lambda: _overlap(p, hp_peer),
-           checks=("interrupt.overlap_srq",))
+    p.case(
+        "VXI-11 B.6.31/VXI-11.2 B.4.16–17 full serial-poll byte and acknowledgement",
+        lambda: _serial_poll(p),
+        checks=("interrupt.serial_poll_sequence", "interrupt.serial_poll_srq"),
+    )
+    p.case(
+        "VXI-11.2 B.4.13–15 TCP SRQ enable/channel gates and exact handles",
+        lambda: _gates(p),
+        checks=("interrupt.gates_srq",),
+    )
+    p.case(
+        "VXI-11 B.6.110–111/VXI-11.2 B.4.13–16 two requesters and per-link counts",
+        lambda: _overlap(p, hp_peer),
+        checks=("interrupt.overlap_srq",),
+    )
     p.case("VXI-11 B.3.1/B.6.86 optional UDP interrupt transport", lambda: _udp(p))
+
     def correlation():
-        description = ("correlate the callbacks with SRQ edges, including two overlapping requesters, the addressed "
-                       "READ STATUS BYTE sequence, RQS acknowledgement, and no poll on interface error 8")
+        description = (
+            "correlate the callbacks with SRQ edges, including two overlapping requesters, the addressed "
+            "READ STATUS BYTE sequence, RQS acknowledgement, and no poll on interface error 8"
+        )
 
         def measured():
             # Each callback is already checked to follow a Bus Status SRQ high; the trace ties those to the bus.
-            for key in ("interrupt.serial_poll_sequence", "interrupt.serial_poll_srq", "interrupt.gates_srq",
-                        "interrupt.overlap_srq"):
+            for key in (
+                "interrupt.serial_poll_sequence",
+                "interrupt.serial_poll_srq",
+                "interrupt.gates_srq",
+                "interrupt.overlap_srq",
+            ):
                 try:
                     p.bus_result(key, description)()
                 except (IncompleteTest, AssertionError) as exc:
                     raise type(exc)(f"{key}: {exc}") from exc
+
         p.evidence("interrupt.serial_poll_trace", description, measured=measured)
 
-    p.case("IEEE 488.2 §16.2.18 serial-poll and SRQ physical correlation", correlation, bus=False)
+    p.case(
+        "IEEE 488.2 §16.2.18 serial-poll and SRQ physical correlation",
+        correlation,
+        bus=False,
+    )

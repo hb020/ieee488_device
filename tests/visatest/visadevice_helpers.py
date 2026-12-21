@@ -1,7 +1,8 @@
 # helper functions for the various tests
 
+
 def ieee488_device_longrd_query(length: int) -> tuple[str, str]:
-    """ Return the long read query and expected reply
+    """Return the long read query and expected reply
 
     :param length: length of the expected reply
     :type length: int
@@ -11,11 +12,14 @@ def ieee488_device_longrd_query(length: int) -> tuple[str, str]:
     """
     data = "".join(chr(0x30 + (i % (0x7E - 0x30 + 1))) for i in range(length))
     if len(data) != length:
-        raise ValueError(f"Failed to create data of length {length}, got length {len(data)}")
+        raise ValueError(
+            f"Failed to create data of length {length}, got length {len(data)}"
+        )
     return f"LONGRD? {length}", data
 
+
 def ieee488_device_longwr_query(length: int) -> tuple[str, str]:
-    """ Return the long write query and expected reply
+    """Return the long write query and expected reply
 
     :param length: length of the expected reply
     :type length: int
@@ -25,8 +29,11 @@ def ieee488_device_longwr_query(length: int) -> tuple[str, str]:
     """
     data = "".join(chr(0x30 + (i % (0x7E - 0x30 + 1))) for i in range(length))
     if len(data) != length:
-        raise ValueError(f"Failed to create data of length {length}, got length {len(data)}")
-    return f"LONGWR? {data}", f"{length},48,\"\""
+        raise ValueError(
+            f"Failed to create data of length {length}, got length {len(data)}"
+        )
+    return f"LONGWR? {data}", f'{length},48,""'
+
 
 def str_diff(str1: str, str2: str) -> str:
     """Return a string showing the differences between two strings, if any.

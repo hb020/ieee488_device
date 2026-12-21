@@ -7,11 +7,17 @@ from gateway_interrupt import identify_srq_peers, run_interrupt
 from gateway_locking import run_locking
 from gateway_p0 import run_gateway_rawrpc
 from gateway_p1_common import BenchUnsafe, P1Bench
-from gateway_tshark import CaptureError
 from gateway_rawrpc import (
-    DEFAULT_TIMEOUT_MS, IncompleteTest, RpcError, Vxi11Core, Vxi11Error, bus_status, require_fixture,
+    DEFAULT_TIMEOUT_MS,
+    IncompleteTest,
+    RpcError,
+    Vxi11Core,
+    Vxi11Error,
+    bus_status,
+    require_fixture,
 )
 from gateway_recovery import assess_recovery_capture, run_recovery
+from gateway_tshark import CaptureError
 from visadevice_base import visadevice_base
 
 
@@ -28,19 +34,33 @@ def _assess_capture(bench: P1Bench, test: int):
         bench.logger.error("FAIL TShark capture: %s", exc)
         return
     if test != 3 or capture.calls:
-        bench.case("TShark: measured RPC calls/replies (LAN evidence only)", lambda: trace.check_calls(capture))
+        bench.case(
+            "TShark: measured RPC calls/replies (LAN evidence only)",
+            lambda: trace.check_calls(capture),
+        )
     if test == 1:
         for number, transport, handle in trace.callbacks:
-            bench.logger.info("SRQ callback: frame %d, %s, handle %s", number, transport, handle)
+            bench.logger.info(
+                "SRQ callback: frame %d, %s, handle %s", number, transport, handle
+            )
     if test == 2:
-        bench.case("TShark: same-target requests overlap (LAN evidence only)", lambda: trace.check_overlap(capture))
+        bench.case(
+            "TShark: same-target requests overlap (LAN evidence only)",
+            lambda: trace.check_overlap(capture),
+        )
     if test == 3:
         assess_recovery_capture(bench, trace)
 
 
 class visadevice_gateway_rawrpc:
     def __init__(
-        self, visa_provider: str | None, device_ip: str, inst_addresses: str, resource_type: str, port: int, options: dict
+        self,
+        visa_provider: str | None,
+        device_ip: str,
+        inst_addresses: str,
+        resource_type: str,
+        port: int,
+        options: dict,
     ) -> None:
         self.device_ip = device_ip
         self.visa_provider = visa_provider
@@ -70,7 +90,9 @@ class visadevice_gateway_rawrpc:
             self.skipped = 1
             return True
 
-        addresses = visadevice_base.validate_instrument_addresses(self.inst_addresses, self.resource_type)
+        addresses = visadevice_base.validate_instrument_addresses(
+            self.inst_addresses, self.resource_type
+        )
         if addresses is None:
             logger.error(f"{name}: invalid instrument addresses: {self.inst_addresses}")
             self.failed = 1
@@ -78,25 +100,40 @@ class visadevice_gateway_rawrpc:
         interface = self.options["gateway_interface"]
         try:
             if not self.options.get("gateway_isolated_bus"):
-                raise IncompleteTest("confirm the isolated, quiescent fixture bus with --gateway-isolated-bus")
+                raise IncompleteTest(
+                    "confirm the isolated, quiescent fixture bus with --gateway-isolated-bus"
+                )
             if test == 4:
-                success = run_gateway_rawrpc(self.device_ip, interface, addresses, self.options.get("gateway_pass_control_address"),
-                                             self.options.get("logic_analyzer"))
+                success = run_gateway_rawrpc(
+                    self.device_ip,
+                    interface,
+                    addresses,
+                    self.options.get("gateway_pass_control_address"),
+                    self.options.get("logic_analyzer"),
+                )
                 self.succeeded = int(success)
                 self.failed = int(not success)
                 return success
-            consoles = {}
-            for entry in self.options.get("gateway_console", []):
-                address, sep, console = entry.partition("=")
-                if not sep or address not in addresses or not console or address in consoles or console in consoles.values():
-                    raise ValueError(f"Expected a unique configured address=serial-resource, got {entry!r}")
-                consoles[address] = console
-            with ExitStack() as after_disconnect, closing(Vxi11Core(self.device_ip, DEFAULT_TIMEOUT_MS / 1000)) as core:
-                bench = P1Bench(core, self.device_ip, interface, addresses, self.visa_provider, consoles,
-                                self.options.get("gateway_evidence"), self.options.get("gateway_run_id"),
-                                self.options.get("gateway_peer_server"))
+            consoles = self.options.get("fixture_console") or {}
+            with (
+                ExitStack() as after_disconnect,
+                closing(Vxi11Core(self.device_ip, DEFAULT_TIMEOUT_MS / 1000)) as core,
+            ):
+                bench = P1Bench(
+                    core,
+                    self.device_ip,
+                    interface,
+                    addresses,
+                    consoles,
+                    self.options.get("gateway_evidence"),
+                    self.options.get("gateway_run_id"),
+                    self.options.get("gateway_peer_server"),
+                )
                 bench.tshark = self.options.get("tshark")
                 bench.logic = self.options.get("logic_analyzer")
+                bench.console_streams = (
+                    self.options.get("fixture_console_streams") or {}
+                )
                 if bench.tshark is not None:
                     after_disconnect.callback(_assess_capture, bench, test)
                 # Do not let a later group (notably P0's handoff) drive an
@@ -105,11 +142,17 @@ class visadevice_gateway_rawrpc:
                 with bench.interface_link() as bus:
                     gateway = bus_status(core, bus.lid, 8)
                     if any(int(a.split(",")[0]) == gateway for a in addresses):
-                        raise IncompleteTest("fixture primary address collides with gateway")
+                        raise IncompleteTest(
+                            "fixture primary address collides with gateway"
+                        )
                     if bus_status(core, bus.lid, 5) != 1:
-                        raise IncompleteTest("gateway is not controller-in-charge; restore control first")
+                        raise IncompleteTest(
+                            "gateway is not controller-in-charge; restore control first"
+                        )
                     if bus_status(core, bus.lid, 2) != 0:
-                        raise IncompleteTest("SRQ already asserted; restore the idle fixture bus first")
+                        raise IncompleteTest(
+                            "SRQ already asserted; restore the idle fixture bus first"
+                        )
                 if test == 1:
                     bench.addresses, hp_peer = identify_srq_peers(bench)
                     self.stop_bus = False

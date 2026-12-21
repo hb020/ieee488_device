@@ -1,0 +1,33 @@
+#!/bin/sh
+# Mandatory lint gate: `ruff check` and `ruff format --check` on the staged
+# Python files and the Python code blocks in Markdown.
+# Enable once per clone with:  git config core.hooksPath .githooks
+#
+# The staged versions (the index) are checked, not the working tree, so a
+# partially staged file is judged on what will actually be committed. All
+# tracked Python and Markdown files are exported, so that import sorting
+# sees the same modules as a check of the whole repository.
+set -eu
+
+top=$(git rev-parse --show-toplevel)
+if [ -x "$top/.venv/bin/ruff" ]; then
+    ruff="$top/.venv/bin/ruff"
+elif command -v ruff >/dev/null 2>&1; then
+    ruff=ruff
+else
+    echo "pre-commit: ruff not found; run 'pip install -r requirements.txt' in .venv" >&2
+    exit 1
+fi
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+git ls-files -z -- '*.py' '*.md' pyproject.toml | xargs -0 git checkout-index --prefix="$tmp/" --
+
+cd "$tmp"
+status=0
+"$ruff" check --no-cache . || status=1
+"$ruff" format --check --no-cache . || status=1
+if [ "$status" -ne 0 ]; then
+    echo "pre-commit: ruff failed on the staged files; fix with 'ruff check --fix .' and 'ruff format .'" >&2
+fi
+exit "$status"

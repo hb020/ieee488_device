@@ -94,7 +94,7 @@ Non-gateway types skip these five groups.
 
 | Test | Software checks | Additional bench evidence |
 |---|---|---|
-| 23 — device control | Clearable status on peers, selected versus universal effects, trigger counts and remote/local state observations, including rejected interface operations. | Separate `--gateway-console ADDRESS=ASRL_RESOURCE` per observed peer; use three peers for the multi-listener negative control. Capture the eight device/interface sequences and RPC completion (`control.{clear,trigger,remote,local}.{device,interface}`). With `HOLDCMD` fixture firmware, each accepted mapping is also timed against held handshakes of its final command byte, which measures RPC completion without a gateway-side capture. |
+| 23 — device control | Clearable status on peers, selected versus universal effects, trigger counts and remote/local state observations, including rejected interface operations. | Separate `--fixture-console ADDRESS=PORT` per observed peer; use three peers for the multi-listener negative control. Capture the eight device/interface sequences and RPC completion (`control.{clear,trigger,remote,local}.{device,interface}`). With `HOLDCMD` fixture firmware, each accepted mapping is also timed against held handshakes of its final command byte, which measures RPC completion without a gateway-side capture. |
 | 24 — interrupts | TCP channel establishment/teardown/errors, one-way callback framing and exact handles/counts, late enable, overlapping requesters, full serial-poll byte, optional UDP. | Allow return connections from the selected gateway to the client's core-facing IPv4 address. Use two peers for overlapping requests. `interrupt.serial_poll_trace` correlates callback and SRQ edges, serial-poll handshakes and absence of an interface poll; with a decoded trace, the SRQ line is read from the VCD at each poll. |
 | 25 — locking and ordering | Lock ownership, release-during-wait and timeout for lock-aware RPCs, nonzero lower bounds, staged I/O, pipelined same-core order, concurrent same-target reads. `--gateway-peer-server HOST` adds reachability/lock checks for a second server serving the same instrument. | `same-target-order`: trace overlapping same-target I/O and serialized handshakes. `partial-timeout-write`: independent byte count. `timeout-disable`: if supported, record the LAN facility, bounded stall/release and recovery; otherwise record the capability determination. No cross-device parallelism requirement. |
 | 26 — error and recovery | Invalid-link/unsupported/parameter cases, no-listener write, partial read timeout and active-link abort, queued operations and lock release, fresh-client I/O after both orderly close and client reset. | `partial-timeout-read`, `partial-abort-read`, `partial-abort-write`: count accepted bytes on the trace. `abort-reply-order`: capture at the gateway; receiving two streams on different threads is not evidence of transmit order. `abort-exclusions`: measured by queuing `device_enable_srq`, `device_unlock` and another link's `destroy_link` behind an aborted transfer. `disconnect-channels`: released channel resources/no stale callbacks. `device-io-errors`: measured with the fixture's `OFFBUS`. Use a gated peer where the built-in finite delays cannot stage the required transfer phase. |
@@ -103,7 +103,10 @@ Non-gateway types skip these five groups.
 
 `--tshark INTERFACE DIRECTORY` records a separate pcapng for each selected
 P1 group (23–26), starting before its portmapper lookup and stopping after
-the core connection closes. Other groups, including 27, are not captured.
+the core connection closes. Test 27 is not captured; LAN VISA tests 1–19 are,
+but only as evidence for review. A `FAIL` or `INCOMPLETE` case names the
+capture together with its other evidence files (see the README's
+[Evidence files](../README.md#evidence-files)).
 Select the capture interface with `tshark -D`; run with normal Wireshark
 capture permissions. The suite does not elevate privileges. It creates the
 directory if needed, uses unique filenames, and logs their paths. The capture
@@ -132,7 +135,7 @@ reverse callback ports can vary. The files include instrument payloads.
 
 `--logic-analyzer {manual,auto} DIRECTORY` records the bus side with a DSView logic
 analyzer through `dsview-ctl`: one VCD per case of 23–26 and per bus phase
-of 27. A trace that ended before its operations finished leaves the check
+of 27 (other tests get one VCD each, which the suite does not check). A trace that ended before its operations finished leaves the check
 `INCOMPLETE`. Installation, wiring, the channel-map override and which checks
 need a trace are in the README section
 [GPIB bus traces with a logic analyzer](../README.md#gpib-bus-traces-with-a-logic-analyzer).

@@ -7,11 +7,18 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from evidence_files import describe
 from gateway_gpib_decode import GpibTrace, decode
 from gateway_logic_analyzer import LogicAnalyzer, Window
-from gateway_rawrpc import DEFAULT_TIMEOUT_MS, IncompleteTest, Link, RpcError, Vxi11Core, Vxi11Error
+from gateway_rawrpc import (
+    DEFAULT_TIMEOUT_MS,
+    IncompleteTest,
+    Link,
+    RpcError,
+    Vxi11Core,
+    Vxi11Error,
+)
 from gateway_tshark import Capture
-
 
 BusCheck = Callable[[GpibTrace], None]
 
@@ -22,7 +29,9 @@ class BenchUnsafe(Exception):
 
 def require_error(actual: int, expected: int, operation: str) -> None:
     if actual != expected:
-        raise AssertionError(f"{operation}: expected VXI-11 error {expected}, got {actual}")
+        raise AssertionError(
+            f"{operation}: expected VXI-11 error {expected}, got {actual}"
+        )
 
 
 @dataclass
@@ -34,23 +43,32 @@ class Results:
 
 class P1Bench:
     def __init__(
-        self, core: Vxi11Core, host: str, interface: str, addresses: list[str], provider: str | None,
-        consoles: dict[str, str], evidence_file: str | None = None, run_id: str | None = None,
+        self,
+        core: Vxi11Core,
+        host: str,
+        interface: str,
+        addresses: list[str],
+        consoles: dict[str, str],
+        evidence_file: str | None = None,
+        run_id: str | None = None,
         peer_server: str | None = None,
     ):
         self.core = core
         self.host = host
         self.interface = interface
         self.addresses = addresses
-        self.provider = provider
         self.consoles = consoles
         self.peer_server = peer_server
         self.report = Results()
         self.tshark: Capture | None = None
         self.logic: LogicAnalyzer | None = None
+        # Consoles recorded by the runner (--fixture-console-log), by address; tests read through them.
+        self.console_streams: dict = {}
         self.logger = logging.getLogger("gateway_rawrpc")
         self.decoder: Callable[[Path, float | None], GpibTrace] = decode
-        self._window_checks: list[tuple[str, BusCheck]] | None = None  # None outside a capture window
+        self._window_checks: list[tuple[str, BusCheck]] | None = (
+            None  # None outside a capture window
+        )
         self._after: list[Callable[[], None]] = []
         self._bus: dict[str, BaseException | None] = {}
         self._evidence_dir = Path(".")
@@ -58,16 +76,30 @@ class P1Bench:
         if evidence_file is not None:
             path = Path(evidence_file)
             data = json.loads(path.read_text(encoding="utf-8"))
-            if not isinstance(data, dict) or not run_id or any(data.get(k) != v for k, v in (
-                ("run_id", run_id), ("host", host), ("interface", interface), ("addresses", addresses),
-            )):
-                raise ValueError("Evidence must match this run ID, host, interface and ordered peer addresses")
+            if (
+                not isinstance(data, dict)
+                or not run_id
+                or any(
+                    data.get(k) != v
+                    for k, v in (
+                        ("run_id", run_id),
+                        ("host", host),
+                        ("interface", interface),
+                        ("addresses", addresses),
+                    )
+                )
+            ):
+                raise ValueError(
+                    "Evidence must match this run ID, host, interface and ordered peer addresses"
+                )
             if not isinstance(data.get("observations"), dict):
                 raise ValueError("Evidence manifest lacks an observations object")
             self._observations = data["observations"]
             self._evidence_dir = path.parent
 
-    def evidence(self, key: str, description: str, *, measured: Callable[[], None] | None = None) -> None:
+    def evidence(
+        self, key: str, description: str, *, measured: Callable[[], None] | None = None
+    ) -> None:
         """Report an independently reviewed bench observation, never infer it from RPC success."""
         obs = self._observations.get(key)
         if measured is not None:
@@ -85,10 +117,14 @@ class P1Bench:
                 f"{key}: {description}; add a reviewed --gateway-evidence entry with a nonempty capture, "
                 "observation and verdict=pass"
             )
-        if not isinstance(obs, dict) or not isinstance(obs.get("observation"), str) or not obs["observation"].strip():
+        if (
+            not isinstance(obs, dict)
+            or not isinstance(obs.get("observation"), str)
+            or not obs["observation"].strip()
+        ):
             raise ValueError(f"{key}: missing review observation")
         if not isinstance(obs.get("capture"), str):
-            raise ValueError(f"{key}: missing capture path")
+            raise ValueError(f"{key}: missing capture path")  # noqa: TRY004
         capture = self._evidence_dir / obs["capture"]
         if not capture.is_file() or not capture.stat().st_size:
             raise IncompleteTest(
@@ -113,21 +149,29 @@ class P1Bench:
 
     def bus_result(self, key: str, description: str) -> Callable[[], None]:
         """A `measured` callback for evidence(): the outcome of an earlier bus_check."""
+
         def measured() -> None:
             if key not in self._bus:
                 if self.logic is None:
                     reason = "needs a decoded GPIB trace; run with --logic-analyzer and install sigrok-cli"
                 else:
                     reason = "no case produced a decoded result for it"
-                raise IncompleteTest(f"{reason}; or add a reviewed --gateway-evidence entry: {description}")
+                raise IncompleteTest(
+                    f"{reason}; or add a reviewed --gateway-evidence entry: {description}"
+                )
             outcome = self._bus[key]
             if isinstance(outcome, IncompleteTest):
-                raise IncompleteTest(f"{outcome}; or add a reviewed --gateway-evidence entry: {description}")
+                raise IncompleteTest(
+                    f"{outcome}; or add a reviewed --gateway-evidence entry: {description}"
+                )
             if outcome is not None:
                 raise outcome
+
         return measured
 
-    def partial(self, key: str, actual: int, count: Callable[[GpibTrace], int] | None = None) -> None:
+    def partial(
+        self, key: str, actual: int, count: Callable[[GpibTrace], int] | None = None
+    ) -> None:
         """Compare an RPC's partial byte count with the bytes accepted on the bus.
 
         `count` reads them from the decoded trace; otherwise a reviewed accepted_bytes entry is needed.
@@ -135,30 +179,46 @@ class P1Bench:
         self.logger.info(f"{key}: RPC returned {actual:d} bytes")
         description = f"count accepted GPIB bytes and set accepted_bytes={actual} in the reviewed entry"
         if count is not None:
+
             def compare(trace: GpibTrace) -> None:
                 observed = count(trace)
-                self.logger.info(f"{key}: decoded trace shows {observed:d} accepted bytes")
+                self.logger.info(
+                    f"{key}: decoded trace shows {observed:d} accepted bytes"
+                )
                 if observed != actual:
-                    raise AssertionError(f"{key}: trace records {observed} accepted bytes, RPC returned {actual}")
+                    raise AssertionError(
+                        f"{key}: trace records {observed} accepted bytes, RPC returned {actual}"
+                    )
+
             self.bus_check(key, compare)
 
         def resolve() -> None:
-            self.evidence(key, description, measured=self.bus_result(key, description) if count else None)
+            self.evidence(
+                key,
+                description,
+                measured=self.bus_result(key, description) if count else None,
+            )
             obs = self._observations.get(key)
             if obs is None:
                 return
             observed = obs.get("accepted_bytes")
             if type(observed) is not int or observed < 0:
-                raise ValueError(f"{key}: supply the independent capture count in accepted_bytes")
+                raise ValueError(
+                    f"{key}: supply the independent capture count in accepted_bytes"
+                )
             if observed != actual:
-                raise AssertionError(f"{key}: trace records {observed} accepted bytes, RPC returned {actual}")
+                raise AssertionError(
+                    f"{key}: trace records {observed} accepted bytes, RPC returned {actual}"
+                )
 
         if self._window_checks is not None:
             self._after.append(resolve)
         else:
             resolve()
 
-    def _decoded_checks(self, window: Window, checks: list[tuple[str, BusCheck]]) -> None:
+    def _decoded_checks(
+        self, window: Window, checks: list[tuple[str, BusCheck]]
+    ) -> None:
         if not checks:
             return
         try:
@@ -188,15 +248,39 @@ class P1Bench:
         for key in keys:
             self._bus.setdefault(key, IncompleteTest(reason))
 
-    def case(self, name: str, check: Callable[[], None], *, bus: bool = True, checks: tuple[str, ...] = ()) -> None:
+    def _evidence_note(self, window: Window | None) -> str:
+        """Where to look for the evidence of a failed or incomplete case."""
+        text = describe(
+            network=getattr(self.tshark, "path", None),
+            traces=[window.path]
+            if window is not None and window.path is not None
+            else [],
+            consoles={
+                a: c.path
+                for a, c in self.console_streams.items()
+                if getattr(c, "path", None) is not None
+            },
+        )
+        return f" [evidence: {text}]" if text else ""
+
+    def case(
+        self,
+        name: str,
+        check: Callable[[], None],
+        *,
+        bus: bool = True,
+        checks: tuple[str, ...] = (),
+    ) -> None:
         """Run one check; with --logic-analyzer, a case that drives the bus gets its own trace window.
 
         `checks` names the bus checks the case registers once its bus activity is done, so that a case
         stopping earlier leaves its reason, rather than a missing result, for the evidence that reads them.
+        A failed or incomplete case names its saved evidence files.
         """
         self._after = []
         for key in checks:
             self._bus.pop(key, None)
+        window: Window | None = None
         try:
             if bus and self.logic is not None:
                 self._window_checks = []
@@ -204,16 +288,22 @@ class P1Bench:
                     with self.logic.window(name) as window:
                         check()
                 except (IncompleteTest, AssertionError, Vxi11Error) as exc:
-                    verdict = "INCOMPLETE" if isinstance(exc, IncompleteTest) else "FAILED"
-                    self._unchecked([*checks, *(key for key, _ in self._window_checks)],
-                                    f"case '{name}' was {verdict} before its trace could be checked: {exc}")
+                    verdict = (
+                        "INCOMPLETE" if isinstance(exc, IncompleteTest) else "FAILED"
+                    )
+                    self._unchecked(
+                        [*checks, *(key for key, _ in self._window_checks)],
+                        f"case '{name}' was {verdict} before its trace could be checked: {exc}",
+                    )
                     raise
                 finally:
                     registered, self._window_checks = self._window_checks, None
                 try:
                     self.logic.require(window)
                 except IncompleteTest as exc:
-                    self._unchecked([*checks, *(key for key, _ in registered)], str(exc))
+                    self._unchecked(
+                        [*checks, *(key for key, _ in registered)], str(exc)
+                    )
                     raise
                 self._decoded_checks(window, registered)
             else:
@@ -222,17 +312,25 @@ class P1Bench:
                 resolve()
         except IncompleteTest as exc:
             self.report.incomplete += 1
-            self.logger.warning(f"INCOMPLETE {name}: {exc}")
+            self.logger.warning(
+                f"INCOMPLETE {name}: {exc}{self._evidence_note(window)}"
+            )
         except (AssertionError, Vxi11Error) as exc:
             self.report.failed += 1
-            self.logger.error(f"FAIL {name}: {exc}")
+            self.logger.error(f"FAIL {name}: {exc}{self._evidence_note(window)}")
         else:
             self.report.passed += 1
             self.logger.info(f"PASS {name}")
 
     @contextmanager
-    def link(self, resource: str, *, core: Vxi11Core | None = None, lock: bool = False,
-             lock_timeout_ms: int = 0) -> Iterator[Link]:
+    def link(
+        self,
+        resource: str,
+        *,
+        core: Vxi11Core | None = None,
+        lock: bool = False,
+        lock_timeout_ms: int = 0,
+    ) -> Iterator[Link]:
         owner = self.core if core is None else core
         link = owner.create_link(resource, lock=lock, lock_timeout_ms=lock_timeout_ms)
         try:
@@ -241,9 +339,13 @@ class P1Bench:
             try:
                 error = owner.destroy_link(link.lid)
             except (OSError, RpcError) as exc:
-                raise BenchUnsafe(f"Could not confirm release of {resource} link {link.lid}") from exc
+                raise BenchUnsafe(
+                    f"Could not confirm release of {resource} link {link.lid}"
+                ) from exc
             if error:
-                raise BenchUnsafe(f"destroy_link({link.lid}) on {resource}: error {error}")
+                raise BenchUnsafe(
+                    f"destroy_link({link.lid}) on {resource}: error {error}"
+                )
 
     def peer(self, address: str):
         return self.link(f"{self.interface},{address}")

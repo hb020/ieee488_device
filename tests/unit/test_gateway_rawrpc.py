@@ -22,11 +22,11 @@ from gateway_p0 import (
 from gateway_p1_common import P1Bench
 from gateway_rawrpc import (
     DOCMD_BUS_STATUS,
+    READ_COUNT,
+    READ_END,
     RPC_CALL,
     RPC_REPLY,
     RPC_SUCCESS,
-    READ_COUNT,
-    READ_END,
     VXI11_DEVICE_READ,
     VXI11_DEVICE_WRITE,
     VXI11_DOCMD,
@@ -44,25 +44,44 @@ from run import main
 
 
 class GatewayP0TesterTests(unittest.TestCase):
-    @patch("visadevice_base.visadevice_base.get_resource_manager", side_effect=AssertionError("Unexpected VISA access"))
+    @patch(
+        "visadevice_base.visadevice_base.get_resource_manager",
+        side_effect=AssertionError("Unexpected VISA access"),
+    )
     @patch("visadevice_gateway_rawrpc.run_gateway_rawrpc")
-    def test_selected_non_gateway_skips_without_rpc_or_visa(self, run_checks, get_resource_manager):
+    def test_selected_non_gateway_skips_without_rpc_or_visa(
+        self, run_checks, get_resource_manager
+    ):
         argv = ["visatest", "--type", "socket", "-T", "27"]
         with patch("sys.argv", argv), self.assertLogs(level="INFO") as logs:
             main()
 
         run_checks.assert_not_called()
         get_resource_manager.assert_not_called()
-        self.assertIn("1 tests skipped, 0 tests succeeded, 0 tests failed", logs.output[-1])
+        self.assertIn(
+            "1 tests skipped, 0 tests succeeded, 0 tests failed", logs.output[-1]
+        )
 
     @patch("visadevice_gateway_rawrpc.run_gateway_rawrpc", return_value=True)
     def test_selected_gateway_uses_default_interface(self, run_checks):
-        argv = ["visatest", "192.0.2.10", "--type", "gateway", "-a", "5", "-T", "27", "--gateway-isolated-bus"]
+        argv = [
+            "visatest",
+            "192.0.2.10",
+            "--type",
+            "gateway",
+            "-a",
+            "5",
+            "-T",
+            "27",
+            "--gateway-isolated-bus",
+        ]
         with patch("sys.argv", argv), self.assertLogs(level="INFO") as logs:
             main()
 
         run_checks.assert_called_once_with("192.0.2.10", "gpib0", ["5"], None, None)
-        self.assertIn("0 tests skipped, 1 tests succeeded, 0 tests failed", logs.output[-1])
+        self.assertIn(
+            "0 tests skipped, 1 tests succeeded, 0 tests failed", logs.output[-1]
+        )
 
     def test_p0_incomplete_condition_propagates_as_incomplete(self):
         with self.assertRaisesRegex(IncompleteTest, "address overlaps"):
@@ -78,7 +97,9 @@ class GatewayP0TesterTests(unittest.TestCase):
             def device_read(self, _lid, _count, **_kwargs):
                 return 15, 0, b""
 
-        with self.assertRaisesRegex(IncompleteTest, "no ieee488_device firmware fixture responded"):
+        with self.assertRaisesRegex(
+            IncompleteTest, "no ieee488_device firmware fixture responded"
+        ):
             require_fixture(Core(), 1, "5")
 
     def test_wrong_gateway_fixture_identity_is_incomplete(self):
@@ -91,38 +112,76 @@ class GatewayP0TesterTests(unittest.TestCase):
             def device_read(self, _lid, _count, **_kwargs):
                 return 0, READ_END, b"Other,Instrument,Model,1.0\r\n"
 
-        with self.assertRaisesRegex(IncompleteTest, "expected ieee488_device firmware fixture identity"):
+        with self.assertRaisesRegex(
+            IncompleteTest, "expected ieee488_device firmware fixture identity"
+        ):
             require_fixture(Core(), 1, "5")
 
     @patch("visadevice_gateway_rawrpc.run_gateway_rawrpc", return_value=False)
-    def test_numbered_gateway_failure_is_reported_in_summary_and_exit_status(self, run_checks):
+    def test_numbered_gateway_failure_is_reported_in_summary_and_exit_status(
+        self, run_checks
+    ):
         argv = [
-            "visatest", "192.0.2.10", "-T", "27", "-a", "5;6,1",
-            "--gateway-interface", "gpib1", "--gateway-isolated-bus", "--gateway-pass-control-address", "21",
+            "visatest",
+            "192.0.2.10",
+            "-T",
+            "27",
+            "-a",
+            "5;6,1",
+            "--gateway-interface",
+            "gpib1",
+            "--gateway-isolated-bus",
+            "--gateway-pass-control-address",
+            "21",
         ]
-        with patch("sys.argv", argv), self.assertLogs(level="INFO") as logs, self.assertRaises(SystemExit) as exc:
+        with (
+            patch("sys.argv", argv),
+            self.assertLogs(level="INFO") as logs,
+            self.assertRaises(SystemExit) as exc,
+        ):
             main()
 
-        run_checks.assert_called_once_with("192.0.2.10", "gpib1", ["5", "6,1"], 21, None)
+        run_checks.assert_called_once_with(
+            "192.0.2.10", "gpib1", ["5", "6,1"], 21, None
+        )
         self.assertEqual(exc.exception.code, 1)
-        self.assertIn("0 tests skipped, 0 tests succeeded, 1 tests failed", logs.output[-1])
+        self.assertIn(
+            "0 tests skipped, 0 tests succeeded, 1 tests failed", logs.output[-1]
+        )
 
     @patch(
         "visadevice_gateway_rawrpc.run_gateway_rawrpc",
         side_effect=IncompleteTest("add a second fixture"),
     )
     def test_numbered_gateway_incomplete_is_not_counted_as_failure(self, run_checks):
-        argv = ["visatest", "192.0.2.10", "--type", "gateway", "-a", "5", "-T", "27", "--gateway-isolated-bus"]
-        with patch("sys.argv", argv), self.assertLogs(level="INFO") as logs, self.assertRaises(SystemExit) as exc:
+        argv = [
+            "visatest",
+            "192.0.2.10",
+            "--type",
+            "gateway",
+            "-a",
+            "5",
+            "-T",
+            "27",
+            "--gateway-isolated-bus",
+        ]
+        with (
+            patch("sys.argv", argv),
+            self.assertLogs(level="INFO") as logs,
+            self.assertRaises(SystemExit) as exc,
+        ):
             main()
 
         self.assertEqual(exc.exception.code, 1)
-        self.assertIn("0 tests skipped, 0 tests succeeded, 0 tests failed, 1 tests incomplete", logs.output[-1])
+        self.assertIn(
+            "0 tests skipped, 0 tests succeeded, 0 tests failed, 1 tests incomplete",
+            logs.output[-1],
+        )
 
 
 class GatewayEvidenceTests(unittest.TestCase):
     def test_partial_incomplete_message_gives_manifest_and_count_requirements(self):
-        bench = P1Bench(None, "192.0.2.10", "gpib0", ["5"], None, {})
+        bench = P1Bench(None, "192.0.2.10", "gpib0", ["5"], {})
         with self.assertRaisesRegex(
             IncompleteTest,
             r"partial-timeout-write: count accepted GPIB bytes and set accepted_bytes=8.*"
@@ -134,38 +193,49 @@ class GatewayEvidenceTests(unittest.TestCase):
 class GatewayProbeTests(unittest.TestCase):
     def test_capacity_boundary_and_cleanup(self):
         for capacity, exhausted_error, should_pass in (
-            (14, 9, True), (18, 9, True), (40, 9, True), (13, 9, False), (14, 5, False)
+            (14, 9, True),
+            (18, 9, True),
+            (40, 9, True),
+            (13, 9, False),
+            (14, 5, False),
         ):
             with self.subTest(capacity=capacity, error=exhausted_error):
-                active = set()
-                peak = 0
+                self.check_capacity(capacity, exhausted_error, should_pass)
 
-                def create(interface, client_id):
-                    nonlocal peak
-                    if len(active) == capacity:
-                        raise Vxi11Error("create_link", exhausted_error)
-                    lid = next(i for i in range(capacity) if i not in active)
-                    active.add(lid)
-                    peak = max(peak, len(active))
-                    return Link(lid, 1024, 4000)
+    def check_capacity(self, capacity, exhausted_error, should_pass):
+        active = set()
+        peak = 0
 
-                def destroy(lid):
-                    active.remove(lid)
-                    return 0
+        def create(interface, client_id):
+            nonlocal peak
+            if len(active) == capacity:
+                raise Vxi11Error("create_link", exhausted_error)
+            lid = next(i for i in range(capacity) if i not in active)
+            active.add(lid)
+            peak = max(peak, len(active))
+            return Link(lid, 1024, 4000)
 
-                core = Mock(spec=Vxi11Core)
-                core.create_link.side_effect = create
-                core.destroy_link.side_effect = destroy
-                core.docmd.return_value = (0, b"\x00\x07")
-                with patch("gateway_p0.Vxi11Core", return_value=core):
-                    if should_pass:
-                        _check_link_capacity(core, "localhost", "gpib0", logging.getLogger(__name__))
-                        core.close.assert_called_once()
-                    else:
-                        with self.assertRaises(Vxi11Error):
-                            _check_link_capacity(core, "localhost", "gpib0", logging.getLogger(__name__))
-                self.assertEqual(peak, min(capacity, 32))
-                self.assertFalse(active)
+        def destroy(lid):
+            active.remove(lid)
+            return 0
+
+        core = Mock(spec=Vxi11Core)
+        core.create_link.side_effect = create
+        core.destroy_link.side_effect = destroy
+        core.docmd.return_value = (0, b"\x00\x07")
+        with patch("gateway_p0.Vxi11Core", return_value=core):
+            if should_pass:
+                _check_link_capacity(
+                    core, "localhost", "gpib0", logging.getLogger(__name__)
+                )
+                core.close.assert_called_once()
+            else:
+                with self.assertRaises(Vxi11Error):
+                    _check_link_capacity(
+                        core, "localhost", "gpib0", logging.getLogger(__name__)
+                    )
+        self.assertEqual(peak, min(capacity, 32))
+        self.assertFalse(active)
 
     def test_non_aligned_max_write_in_one_rpc(self):
         core = Mock(spec=Vxi11Core)
@@ -183,13 +253,17 @@ class GatewayProbeTests(unittest.TestCase):
         cut = stream.index(0) + 1
         core.device_write.return_value = (0, len(b"RAWRD? 65536\n"))
         core.device_read.side_effect = [
-            (0, 2, stream[:cut]), (0, 0, stream[cut:1024]), (0, 5, stream[1024:]), (0, 4, stream)
+            (0, 2, stream[:cut]),
+            (0, 0, stream[cut:1024]),
+            (0, 5, stream[1024:]),
+            (0, 4, stream),
         ]
         _check_read_reasons(core, 1, logging.getLogger(__name__))
         reads = core.device_read.call_args_list
         self.assertEqual([c.kwargs["term_char"] for c in reads], [0, None, None, None])
         self.assertEqual(
-            [c.args[1] for c in reads], [len(stream), len(stream) - cut, len(stream) - 1024, len(stream) + 1]
+            [c.args[1] for c in reads],
+            [len(stream), len(stream) - cut, len(stream) - 1024, len(stream) + 1],
         )
 
     def test_read_rejects_missing_count_spurious_reason_and_empty_fragment(self):
@@ -201,12 +275,17 @@ class GatewayProbeTests(unittest.TestCase):
 
     def test_additional_interface_requires_each_preceding_bus(self):
         core = Mock(spec=Vxi11Core)
-        core.create_link.side_effect = [Link(8, 1024, 4000), Vxi11Error("create_link", 21)]
+        core.create_link.side_effect = [
+            Link(8, 1024, 4000),
+            Vxi11Error("create_link", 21),
+        ]
         core.docmd.return_value = (0, b"\x00\x03")
         core.destroy_link.return_value = 0
         with self.assertRaises(Vxi11Error):
             _check_interface_names(core, "gpib2")
-        self.assertEqual(core.create_link.call_args_list, [call("gpib0"), call("gpib1")])
+        self.assertEqual(
+            core.create_link.call_args_list, [call("gpib0"), call("gpib1")]
+        )
         core.destroy_link.assert_called_once_with(8)
 
     def test_illegal_address_side_effect_is_caught_and_original_restored(self):
@@ -235,10 +314,13 @@ class GatewayProbeTests(unittest.TestCase):
         core.docmd.side_effect = lambda lid, cmd, data, size: (0, data)
         core.device_write.side_effect = lambda lid, data, **kwargs: (0, len(data))
         core.device_read.side_effect = [
-            (0, 4, b"256,90A458C5\r\n"), (15, 0, b""), (0, 4, b"Bateau,ieee488_device,5.2,1.0\r\n"),
+            (0, 4, b"256,90A458C5\r\n"),
+            (15, 0, b""),
+            (0, 4, b"Bateau,ieee488_device,5.2,1.0\r\n"),
         ]
-        with patch("gateway_p0.bus_status", side_effect=[1, 0, 0, 1]), self.assertRaisesRegex(
-            AssertionError, r"5\.1.*5\.2"
+        with (
+            patch("gateway_p0.bus_status", side_effect=[1, 0, 0, 1]),
+            self.assertRaisesRegex(AssertionError, r"5\.1.*5\.2"),
         ):
             _run_interface_io_checks(core, 1, ["5,1"], 7, logging.getLogger(__name__))
         commands = [c.args[2] for c in core.docmd.call_args_list]
@@ -281,14 +363,17 @@ class RpcClientTests(unittest.TestCase):
                 client.submit(0x0607AF, 1, 0, b"")
             with receiver.makefile("rb") as wire:
                 marker = wire.read(4)
-                size = struct.unpack(">I", marker)[0] & 0x7fffffff
+                size = struct.unpack(">I", marker)[0] & 0x7FFFFFFF
                 self.assertEqual(wire.read(size)[40:], arguments)
-            self.assertEqual([record.getMessage() for record in logs.records], [
-                f"RPC TX Portmapper PMAPPROC_GETPORT (512 bytes): {arguments.hex()}",
-                "RPC TX VXI-11 Core DEVICE_ENABLE_SRQ (2 bytes): 0001",
-                "RPC TX VXI-11 Async DEVICE_ABORT (4 bytes): 00000005",
-                "RPC TX VXI-11 Core NULL (0 bytes): ",
-            ])
+            self.assertEqual(
+                [record.getMessage() for record in logs.records],
+                [
+                    f"RPC TX Portmapper PMAPPROC_GETPORT (512 bytes): {arguments.hex()}",
+                    "RPC TX VXI-11 Core DEVICE_ENABLE_SRQ (2 bytes): 0001",
+                    "RPC TX VXI-11 Async DEVICE_ABORT (4 bytes): 00000005",
+                    "RPC TX VXI-11 Core NULL (0 bytes): ",
+                ],
+            )
 
     def test_call_uses_record_marking_and_decodes_accepted_reply(self):
         server = socket.socket()
@@ -302,7 +387,9 @@ class RpcClientTests(unittest.TestCase):
             while len(chunks) < size:
                 chunk = connection.recv(size - len(chunks))
                 if not chunk:
-                    raise RpcError("Test server connection closed before request was complete")
+                    raise RpcError(
+                        "Test server connection closed before request was complete"
+                    )
                 chunks.extend(chunk)
             return bytes(chunks)
 
@@ -312,7 +399,16 @@ class RpcClientTests(unittest.TestCase):
                 marker = struct.unpack(">I", recv_exact(connection, 4))[0]
                 request = XdrReader(recv_exact(connection, marker & 0x7FFFFFFF))
                 xid = request.uint()
-                observed.extend([xid, request.uint(), request.uint(), request.uint(), request.uint(), request.uint()])
+                observed.extend(
+                    [
+                        xid,
+                        request.uint(),
+                        request.uint(),
+                        request.uint(),
+                        request.uint(),
+                        request.uint(),
+                    ]
+                )
                 request.uint()
                 request.opaque()
                 request.uint()
@@ -327,14 +423,18 @@ class RpcClientTests(unittest.TestCase):
                 reply.uint(RPC_SUCCESS)
                 reply.uint(1234)
                 payload = bytes(reply.data)
-                connection.sendall(struct.pack(">I", 0x80000000 | len(payload)) + payload)
+                connection.sendall(
+                    struct.pack(">I", 0x80000000 | len(payload)) + payload
+                )
             server.close()
 
         worker = threading.Thread(target=serve)
         worker.start()
         with RpcClient.connect(host, port, 1) as client:
-            self.assertEqual(client.call(0x0607AF, 1, 10, struct.pack(">I", 9), io_timeout_ms=3000),
-                             struct.pack(">I", 1234))
+            self.assertEqual(
+                client.call(0x0607AF, 1, 10, struct.pack(">I", 9), io_timeout_ms=3000),
+                struct.pack(">I", 1234),
+            )
             self.assertEqual(client.sock.gettimeout(), 1)
         worker.join(timeout=2)
         self.assertFalse(worker.is_alive())
@@ -397,7 +497,10 @@ class Vxi11EncodingTests(unittest.TestCase):
 
         for network_order, selector in ((True, b"\x00\x01"), (False, b"\x01\x00")):
             with self.subTest(network_order=network_order):
-                self.assertEqual(core.docmd(4, 0x020001, selector, 2, network_order=network_order), (0, b"\x00\x01"))
+                self.assertEqual(
+                    core.docmd(4, 0x020001, selector, 2, network_order=network_order),
+                    (0, b"\x00\x01"),
+                )
                 request = XdrReader(core.rpc.arguments)
                 self.assertEqual(request.int(), 4)
                 self.assertEqual(request.int(), 0)

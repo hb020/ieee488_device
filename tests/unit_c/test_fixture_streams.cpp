@@ -37,4 +37,19 @@ int main() {
         expect_byte('\r');
         expect_byte('\n', true);
     }
+
+    // DEBUG selects the console level, rejects levels above 2 and survives *RST.
+    command("DEBUG 2\n");
+    command("DEBUG 3\n");
+    assert(debug_level == 2);
+    command("SYST:ERR?\n");
+    expect_byte('-');
+    expect_byte('2');
+    command("*RST\n");
+    command("DEBUG?\n");
+    expect_byte('2');
+    expect_byte('\r');
+    expect_byte('\n', true);
+    command("DEBUG 0\n");
+    assert(debug_level == 0);
 }

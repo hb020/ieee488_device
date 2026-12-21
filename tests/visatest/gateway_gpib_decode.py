@@ -1,5 +1,6 @@
 """Decode exported GPIB traces with sigrok-cli's ieee488 protocol decoder."""
 
+import itertools
 import re
 import shutil
 import subprocess
@@ -14,9 +15,17 @@ from visatest_outcomes import IncompleteTest
 DECODE_TIMEOUT_S = 300
 _FALLBACKS = (Path("/opt/homebrew/bin/sigrok-cli"), Path("/usr/local/bin/sigrok-cli"))
 # Decoder input -> VCD signal name, as named by the analyzer preflight.
-_CHANNELS = {**{f"dio{n}": f"DIO{n}" for n in range(1, 9)},
-             "eoi": "EOI", "dav": "DAV", "nrfd": "NRFD", "ndac": "NDAC",
-             "ifc": "IFC", "srq": "SRQ", "atn": "ATN", "ren": "REN"}
+_CHANNELS = {
+    **{f"dio{n}": f"DIO{n}" for n in range(1, 9)},
+    "eoi": "EOI",
+    "dav": "DAV",
+    "nrfd": "NRFD",
+    "ndac": "NDAC",
+    "ifc": "IFC",
+    "srq": "SRQ",
+    "atn": "ATN",
+    "ren": "REN",
+}
 _LINE = re.compile(r"^(\d+)-(\d+) \S+: (.*)$")
 _RAW = re.compile(r"(/?)([0-9a-f]{2})")
 _UNITS = {"s": 1, "ms": 1e3, "us": 1e6, "ns": 1e9, "ps": 1e12, "fs": 1e15}
@@ -45,6 +54,7 @@ class BusByte:
 
     `start` and `end` are the decoder samples at which DAV was asserted and released.
     """
+
     start: int
     value: int
     atn: bool
@@ -55,6 +65,7 @@ class BusByte:
 @dataclass(frozen=True)
 class Poll:
     """A serial poll status byte, with the SRQ line at the poll's last ATN byte and after the status byte."""
+
     talker: Address | None
     status: int
     srq_before: bool
@@ -68,17 +79,27 @@ class DataByte:
     talker: Address | None
     listeners: frozenset[Address]
     poll: bool  # status byte of a serial poll
-    index: int  # position among all bus bytes; a gap means interface messages came between
+    index: (
+        int  # position among all bus bytes; a gap means interface messages came between
+    )
 
 
 class GpibTrace:
     """Bus bytes of one capture, with the talker and listeners each data byte was sent under."""
 
-    def __init__(self, path: Path, raw: list[BusByte], *, ticks_per_sample: float = 1,
-                 levels: dict[str, list[tuple[int, int]]] | None = None):
+    def __init__(
+        self,
+        path: Path,
+        raw: list[BusByte],
+        *,
+        ticks_per_sample: float = 1,
+        levels: dict[str, list[tuple[int, int]]] | None = None,
+    ):
         self.path = path
         self.raw = raw
-        self.ticks_per_sample = ticks_per_sample  # VCD timescale ticks per decoder sample
+        self.ticks_per_sample = (
+            ticks_per_sample  # VCD timescale ticks per decoder sample
+        )
         self._levels = levels
 
     @cached_property
@@ -120,12 +141,21 @@ class GpibTrace:
 
     @cached_property
     def data(self) -> list[DataByte]:
-        return [DataByte(b.value, b.eoi, talker, listeners, polling, i)
-                for i, (b, (talker, listeners, polling)) in enumerate(zip(self.raw, self._states)) if not b.atn]
+        return [
+            DataByte(b.value, b.eoi, talker, listeners, polling, i)
+            for i, (b, (talker, listeners, polling)) in enumerate(
+                zip(self.raw, self._states)
+            )
+            if not b.atn
+        ]
 
     def commands(self) -> list[tuple[int, frozenset[Address]]]:
         """Each interface message (ATN byte), with the listeners in effect after it."""
-        return [(b.value & 0x7F, listeners) for b, (_, listeners, _) in zip(self.raw, self._states) if b.atn]
+        return [
+            (b.value & 0x7F, listeners)
+            for b, (_, listeners, _) in zip(self.raw, self._states)
+            if b.atn
+        ]
 
     def sent_to(self, address: str) -> list[DataByte]:
         target = parse_address(address)
@@ -141,21 +171,32 @@ class GpibTrace:
     def levels(self, signal: str) -> list[tuple[int, int]]:
         """(tick, level) changes of one VCD signal, which sigrok's decoder doesn't annotate."""
         if self._levels is None:
-            self._levels = read_levels(self.path, set(_CHANNELS.values()) - {f"DIO{n}" for n in range(1, 9)})
+            self._levels = read_levels(
+                self.path, set(_CHANNELS.values()) - {f"DIO{n}" for n in range(1, 9)}
+            )
         if signal not in self._levels or not self._levels[signal]:
-            raise IncompleteTest(f"{self.path} has no {signal} signal; check the analyzer channel map")
+            raise IncompleteTest(
+                f"{self.path} has no {signal} signal; check the analyzer channel map"
+            )
         return self._levels[signal]
 
     def asserted(self, signal: str, sample: int) -> bool:
         """Whether an active-low bus line was asserted at a decoder sample."""
         changes = self.levels(signal)
-        i = bisect_right([tick for tick, _ in changes], sample * self.ticks_per_sample) - 1
+        i = (
+            bisect_right([tick for tick, _ in changes], sample * self.ticks_per_sample)
+            - 1
+        )
         return i >= 0 and changes[i][1] == 0
 
     def assertions(self, signal: str) -> int:
         """Number of times an active-low line went from released to asserted."""
         changes = self.levels(signal)
-        return sum(1 for (_, before), (_, after) in zip(changes, changes[1:]) if before and not after)
+        return sum(
+            1
+            for (_, before), (_, after) in itertools.pairwise(changes)
+            if before and not after
+        )
 
     def srq_polls(self) -> list[Poll]:
         """Serial polls with the SRQ line before (at the last ATN byte) and after (at DAV release) each status byte.
@@ -166,10 +207,20 @@ class GpibTrace:
         for byte in self.data:
             if not byte.poll:
                 continue
-            command = next(b for b in reversed(self.raw[:byte.index]) if b.atn)  # SPE or the talk address
+            command = next(
+                b for b in reversed(self.raw[: byte.index]) if b.atn
+            )  # SPE or the talk address
             status = self.raw[byte.index]
-            polls.append(Poll(byte.talker, byte.value, self.asserted("SRQ", command.start),
-                              self.asserted("SRQ", status.end if status.end >= 0 else status.start)))
+            polls.append(
+                Poll(
+                    byte.talker,
+                    byte.value,
+                    self.asserted("SRQ", command.start),
+                    self.asserted(
+                        "SRQ", status.end if status.end >= 0 else status.start
+                    ),
+                )
+            )
         return polls
 
 
@@ -232,32 +283,55 @@ def parse(text: str) -> list[BusByte]:
         i = bisect_right(starts, sample)
         return i > 0 and eois[i - 1][1] >= sample
 
-    return [BusByte(start, value, atn, with_eoi(start), end)
-            for start, value, atn, end in sorted(raws, key=lambda r: r[0])]
+    return [
+        BusByte(start, value, atn, with_eoi(start), end)
+        for start, value, atn, end in sorted(raws, key=lambda r: r[0])
+    ]
 
 
-def decode(path: Path, samplerate: float | None = None, *, executable: str | None = None,
-           runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run) -> GpibTrace:
+def decode(
+    path: Path,
+    samplerate: float | None = None,
+    *,
+    executable: str | None = None,
+    runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+) -> GpibTrace:
     """Decode a DSView VCD; a missing tool or unreadable trace leaves dependent checks INCOMPLETE."""
     exe = executable or sigrok_cli()
     if exe is None:
-        raise IncompleteTest("sigrok-cli not found; install it to decode GPIB traces (see README)")
+        raise IncompleteTest(
+            "sigrok-cli not found; install it to decode GPIB traces (see README)"
+        )
     # DSView writes 1 ns timestamps; importing at that rate makes decoding ~50x slower than at the capture rate.
     ticks = _ticks_per_second(path)
     downsample = max(1, int(ticks // samplerate)) if ticks and samplerate else 1
     channels = ":".join(f"{pin}={name}" for pin, name in _CHANNELS.items())
-    args = [exe, "-I", f"vcd:downsample={downsample}:skip=0", "-i", str(path), "-P", f"ieee488:{channels}",
-            "-A", "ieee488=raws:eois", "--protocol-decoder-samplenum"]
+    args = [
+        exe,
+        "-I",
+        f"vcd:downsample={downsample}:skip=0",
+        "-i",
+        str(path),
+        "-P",
+        f"ieee488:{channels}",
+        "-A",
+        "ieee488=raws:eois",
+        "--protocol-decoder-samplenum",
+    ]
     try:
         result = runner(args, capture_output=True, text=True, timeout=DECODE_TIMEOUT_S)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise IncompleteTest(f"sigrok-cli could not decode {path}: {exc}") from exc
     if result.returncode:
-        raise IncompleteTest(f"sigrok-cli could not decode {path}: {result.stderr.strip() or result.returncode}")
+        raise IncompleteTest(
+            f"sigrok-cli could not decode {path}: {result.stderr.strip() or result.returncode}"
+        )
     return GpibTrace(path, parse(result.stdout), ticks_per_sample=downsample)
 
 
-def accepted_write(trace: GpibTrace, address: str, payload: bytes, *, lead: bytes = b"") -> int:
+def accepted_write(
+    trace: GpibTrace, address: str, payload: bytes, *, lead: bytes = b""
+) -> int:
     """Number of payload bytes the listener accepted, from the end of the bytes sent to it.
 
     `lead` is data sent just before the payload in the same message, without END.
@@ -269,8 +343,10 @@ def accepted_write(trace: GpibTrace, address: str, payload: bytes, *, lead: byte
             break
     else:
         raise AssertionError(f"no {lead!r} sent to {address} before the partial write")
-    if count < len(payload) and any(b.eoi for b in sent[len(sent) - count:]):
-        raise AssertionError(f"EOI sent to {address} with an incomplete write of {count}/{len(payload)} bytes")
+    if count < len(payload) and any(b.eoi for b in sent[len(sent) - count :]):
+        raise AssertionError(
+            f"EOI sent to {address} with an incomplete write of {count}/{len(payload)} bytes"
+        )
     return count
 
 
@@ -278,11 +354,15 @@ def accepted_read(trace: GpibTrace, address: str, expected: bytes) -> int:
     """Number of bytes the talker sent, which must be a prefix of what it was asked to send."""
     data = bytes(b.value for b in trace.sent_by(address))
     if not expected.startswith(data):
-        raise AssertionError(f"talker {address} sent {data!r}, not a prefix of {expected!r}")
+        raise AssertionError(
+            f"talker {address} sent {data!r}, not a prefix of {expected!r}"
+        )
     return len(data)
 
 
-def serialized_reads(trace: GpibTrace, address: str, expected: bytes, sizes: list[int]) -> None:
+def serialized_reads(
+    trace: GpibTrace, address: str, expected: bytes, sizes: list[int]
+) -> None:
     """The talker's bytes are the expected stream, with interface messages only between reads."""
     sent = trace.sent_by(address)
     data = bytes(b.value for b in sent)
@@ -290,5 +370,10 @@ def serialized_reads(trace: GpibTrace, address: str, expected: bytes, sizes: lis
         raise AssertionError(f"talker {address} sent {data!r}, expected {expected!r}")
     boundaries = {sum(sizes[:n]) for n in range(1, len(sizes))}
     for position in range(1, len(sent)):
-        if sent[position].index != sent[position - 1].index + 1 and position not in boundaries:
-            raise AssertionError(f"interface messages interleaved within a read, before byte {position}")
+        if (
+            sent[position].index != sent[position - 1].index + 1
+            and position not in boundaries
+        ):
+            raise AssertionError(
+                f"interface messages interleaved within a read, before byte {position}"
+            )

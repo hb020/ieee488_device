@@ -930,6 +930,36 @@ static scpi_in_state_t t3q_handler(uint8_t byte, bool end) {
     return SCPI_FLUSH;
 }
 
+/* `DEBUG {LEVEL}` */
+static scpi_in_state_t debug_handler(uint8_t byte, bool end) {
+    // Select the serial console output, as the menu's `d` command does: 0 disabled,
+    // 1 enabled (data bytes), 2 verbose (also remote/local and addressing changes).
+    // Like the menu setting, it is not saved, and *RST does not change it, so test
+    // software can select it after each reset without the menu.
+    (void)byte;  // Unused parameter
+    if (!end) return SCPI_FINISHING_COMMAND;
+    uint32_t value;
+    if (get_uint32_varvalues(&value, 1) != 1) {
+        scpi_error_state = SCPI_SYNTAX;
+        return SCPI_FLUSH;
+    }
+    if (value > 2) {
+        scpi_error_state = SCPI_PARAMETER;
+        return SCPI_FLUSH;
+    }
+    debug_level = (int)value;
+    return SCPI_FLUSH;
+}
+
+/* `DEBUG?` */
+static scpi_in_state_t debugq_handler(uint8_t byte, bool end) {
+    (void)byte;  // Unused parameter
+    if (!end) return SCPI_FINISHING_COMMAND;
+    restart_out();
+    sprintf(out_buffer, "%d%s", debug_level, endchars());
+    return SCPI_FLUSH;
+}
+
 static scpi_command scpi_commands[] = {
     {"*IDN?", idn_handler},
     {":SYST:ERR?", err_handler},  // yeah, this repitition is stupid. Here a better parser would be better. But it is the only case...
@@ -963,6 +993,8 @@ static scpi_command scpi_commands[] = {
     {"HOLDCMD", holdcmd_handler},
     {"HOLDCMD?", holdcmdq_handler},
     {"OFFBUS", offbus_handler},
+    {"DEBUG", debug_handler},
+    {"DEBUG?", debugq_handler},
 };
 
 bool add_to_in_buffer(uint8_t byte, bool end) {

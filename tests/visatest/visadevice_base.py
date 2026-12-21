@@ -1,11 +1,10 @@
-from time import sleep
-from typing import Optional
-import sys
+import logging
 import os
+import sys
+from time import sleep
+
 import pyvisa
 import pyvisa.constants
-import logging
-
 from visatest_outcomes import IncompleteTest
 
 # region General setup
@@ -26,14 +25,14 @@ logger = logging.getLogger(__name__)
 
 
 # region test base class
-class visadevice_base(object):
+class visadevice_base:
     """
     Base class for VXI-11 tests.
     """
 
     required_instrument_fixture: str | None = None
     skipped: int = 0  # number of tests skipped in this test class
-    options: dict = {}
+    options: dict
 
     @property
     def logger(self):
@@ -41,12 +40,12 @@ class visadevice_base(object):
 
     def __init__(
         self,
-        visa_provider: Optional[str],
+        visa_provider: str | None,
         device_ip: str,
         inst_addresses: str,
         resource_type: str,
         port: int,
-        options: dict = {},
+        options: dict | None = None,
     ):
         """Initialize the VXI-11.2 base test case.
 
@@ -67,12 +66,16 @@ class visadevice_base(object):
         :raises Exception: If the specified provider is not available on the current platform.
         :raises ValueError: If the instrument addresses are invalid.
         """
+        if options is None:
+            options = {}
         self.skipped = 0
         self.succeeded = 0
         self.failed = 0
         self.incomplete = 0
         self.device_ip = device_ip
-        self.inst_addresses = self.validate_instrument_addresses(inst_addresses, resource_type)
+        self.inst_addresses = self.validate_instrument_addresses(
+            inst_addresses, resource_type
+        )
         if self.inst_addresses is None:
             raise ValueError(f"Invalid instrument addresses: {inst_addresses}")
         self.options = options
@@ -108,7 +111,9 @@ class visadevice_base(object):
         return RESOURCE_MANAGERS
 
     @classmethod
-    def validate_instrument_addresses(cls, inst_addresses: str, resource_type: str = "gateway") -> list[str] | None:
+    def validate_instrument_addresses(
+        cls, inst_addresses: str, resource_type: str = "gateway"
+    ) -> list[str] | None:
         """Validate the format of the instrument addresses string.
 
         :param inst_addresses: A string specifying the instrument addresses, separated by ';'.
@@ -153,7 +158,13 @@ class visadevice_base(object):
 
     @classmethod
     def get_resourcename_for_instrument(
-        cls, device_ip: str, visa_provider: str, addr: str, resource_type: str = "gateway", visa_port: int = 0, gateway_interface: str = "gpib0",
+        cls,
+        device_ip: str,
+        visa_provider: str,
+        addr: str,
+        resource_type: str = "gateway",
+        visa_port: int = 0,
+        gateway_interface: str = "gpib0",
     ) -> str:
         """Get the VISA compatible resource name for the given instrument bus address.
 
@@ -191,7 +202,9 @@ class visadevice_base(object):
                 return f"TCPIP::{device_ip}::inst0,{addr}::INSTR"
             else:
                 return f"TCPIP::{device_ip}::{gateway_interface},{addr}::INSTR"
-        raise ValueError(f"Unknown resource_type: {resource_type}. Must be one of 'socket', 'hislip', 'vxi11', or 'gateway'.")
+        raise ValueError(
+            f"Unknown resource_type: {resource_type}. Must be one of 'socket', 'hislip', 'vxi11', or 'gateway'."
+        )
 
     def discover_visa_devices(self, query_id: bool = False) -> list[str]:
         """Discover the VISA TCPIP devices auto discoverable by this system.
@@ -215,10 +228,17 @@ class visadevice_base(object):
                             idn_resources.append(resource)
                             continue
                         if not (
-                            isinstance(inst, pyvisa.resources.TCPIPInstrument)
-                            or isinstance(inst, pyvisa.resources.TCPIPSocket)
+                            isinstance(
+                                inst,
+                                (
+                                    pyvisa.resources.TCPIPInstrument,
+                                    pyvisa.resources.TCPIPSocket,
+                                ),
+                            )
                         ):
-                            self.logger.error(f"Unsupported instrument type for {resource}")
+                            self.logger.error(
+                                f"Unsupported instrument type for {resource}"
+                            )
                             idn_resources.append(resource)
                             inst.close()
                             continue
@@ -228,20 +248,26 @@ class visadevice_base(object):
                         idn = inst.query("*IDN?").strip()
                         idn_resources.append(f"{resource} - {idn}")
                         inst.close()
-                    except Exception as e:
+                    except Exception:  # noqa: BLE001
                         idn_resources.append(resource)
                 return sorted(idn_resources)
             else:
                 # Return only the resources that start with "TCPIP"
-                return sorted([resource for resource in resources if str(resource).startswith("TCPIP")])
+                return sorted(
+                    [
+                        resource
+                        for resource in resources
+                        if str(resource).startswith("TCPIP")
+                    ]
+                )
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             self.logger.error(f"Failed to discover VISA resources: {e}")
             return []
 
     def close(self):
         """Close all opened instruments and the resource manager."""
-        for inst_nr, _ in self._inst_contexts.items():
+        for inst_nr in self._inst_contexts:
             self.close_instrument(inst_nr)
         if hasattr(self, "rm") and self.rm is not None:
             self.rm.close()
@@ -252,7 +278,9 @@ class visadevice_base(object):
         self.close()
 
     @staticmethod
-    def get_resource_manager(visa_provider: Optional[str]) -> tuple[pyvisa.ResourceManager, str]:
+    def get_resource_manager(
+        visa_provider: str | None,
+    ) -> tuple[pyvisa.ResourceManager, str]:
         """
         Get a PyVISA ResourceManager for the specified VISA provider.
 
@@ -277,47 +305,67 @@ class visadevice_base(object):
                 if os.path.exists(libpath):
                     return pyvisa.ResourceManager(libpath), visa_provider
                 else:
-                    raise ValueError(f"NI VISA cannot be found: no '{libpath}' on this system")
+                    raise ValueError(
+                        f"NI VISA cannot be found: no '{libpath}' on this system"
+                    )
             else:
                 raise ValueError(f"NI VISA cannot be selected (yet) on {sys.platform}")
         if visa_provider == RESOURCE_MANAGERS[2]:
             if sys.platform == "win32" or sys.platform == "win64":
                 libpath = "C:/Program Files (x86)/IVI Foundation/VISA/WinNT/ktvisa/ktbin/visa32.dll"
                 if os.path.exists(libpath):
-                    os.add_dll_directory("C:/Program Files/Keysight/IO Libraries Suite/bin")
-                    os.add_dll_directory("C:/Program Files (x86)/Keysight/IO Libraries Suite/bin")
+                    os.add_dll_directory(
+                        "C:/Program Files/Keysight/IO Libraries Suite/bin"
+                    )
+                    os.add_dll_directory(
+                        "C:/Program Files (x86)/Keysight/IO Libraries Suite/bin"
+                    )
                     return pyvisa.ResourceManager(libpath), visa_provider
                 else:
-                    raise ValueError(f"Keysight VISA cannot be found: no '{libpath}' on this system")
+                    raise ValueError(
+                        f"Keysight VISA cannot be found: no '{libpath}' on this system"
+                    )
             else:
-                raise ValueError(f"Keysight VISA cannot be selected (yet) on {sys.platform}")
+                raise ValueError(
+                    f"Keysight VISA cannot be selected (yet) on {sys.platform}"
+                )
         if visa_provider == RESOURCE_MANAGERS[3]:
             if sys.platform == "win32" or sys.platform == "win64":
                 libpath = "C:/Program Files (x86)/IVI Foundation/VISA/WinNT/RsVisa/bin/visa32.dll"
                 if os.path.exists(libpath):
                     return pyvisa.ResourceManager(libpath), visa_provider
                 else:
-                    raise ValueError(f"R&S VISA cannot be found: no '{libpath}' on this system")
+                    raise ValueError(
+                        f"R&S VISA cannot be found: no '{libpath}' on this system"
+                    )
             else:
                 raise ValueError(f"R&S VISA cannot be selected (yet) on {sys.platform}")
         else:
-            return pyvisa.ResourceManager(""), "default"  # TODO: find out what visa this really is
+            return pyvisa.ResourceManager(
+                ""
+            ), "default"  # TODO: find out what visa this really is
 
     def prepare_instrument_context(self) -> None:
         """Initialize the instrument contexts for the specified range of instruments."""
-        inst_nr = 0
         if not hasattr(self, "inst_addresses") or self.inst_addresses is None:
             self.logger.error("No instrument addresses specified")
             return
-        for addr in self.inst_addresses:
-            inst_nr += 1  # list is 1 based, not 0 based
+        for inst_nr, addr in enumerate(
+            self.inst_addresses, start=1
+        ):  # list is 1 based, not 0 based
             self._inst_contexts[inst_nr] = {}
             self._inst_contexts[inst_nr]["called"] = 0
             self._inst_contexts[inst_nr]["opened"] = False
             self._inst_contexts[inst_nr]["inst"] = None
             self._inst_contexts[inst_nr]["address"] = addr
-            self._inst_contexts[inst_nr]["resource_name"] = self.get_resourcename_for_instrument(
-                self.device_ip, self.visa_provider, addr, self.resource_type, self.visa_port
+            self._inst_contexts[inst_nr]["resource_name"] = (
+                self.get_resourcename_for_instrument(
+                    self.device_ip,
+                    self.visa_provider,
+                    addr,
+                    self.resource_type,
+                    self.visa_port,
+                )
             )
             self._inst_contexts[inst_nr]["cmds_init"] = []
 
@@ -349,10 +397,15 @@ class visadevice_base(object):
             return 1, str(e)
         inst.timeout = 1000
         if inst is None or not (
-            isinstance(inst, pyvisa.resources.TCPIPInstrument)
-            or isinstance(inst, pyvisa.resources.GPIBInstrument)
-            or isinstance(inst, pyvisa.resources.USBInstrument)
-            or isinstance(inst, pyvisa.resources.TCPIPSocket)
+            isinstance(
+                inst,
+                (
+                    pyvisa.resources.TCPIPInstrument,
+                    pyvisa.resources.GPIBInstrument,
+                    pyvisa.resources.USBInstrument,
+                    pyvisa.resources.TCPIPSocket,
+                ),
+            )
         ):
             self.logger.error(
                 f"Failed to open {resource_name}, I do not support this type of instrument: {type(inst)}"
@@ -371,7 +424,9 @@ class visadevice_base(object):
             try:
                 idn = inst.query("*IDN?").strip()
                 if idn == "":
-                    idn = inst.query("*ID?").strip()  # this will have provoked an error to appear in the error queue
+                    idn = (
+                        inst.query("*ID?").strip()
+                    )  # this will have provoked an error to appear in the error queue
             except pyvisa.VisaIOError as e:
                 if self.required_instrument_fixture:
                     self.close_instrument(inst_nr)
@@ -384,7 +439,10 @@ class visadevice_base(object):
                     # This might crash as well...
                     inst.close()
                 except Exception:
-                    pass
+                    self.logger.debug(
+                        f"Closing {resource_name} after the failed IDN query also failed",
+                        exc_info=True,
+                    )
                 self._inst_contexts[inst_nr]["opened"] = False
                 self._inst_contexts[inst_nr]["inst"] = None
                 return 1, f"Failed to query IDN for {resource_name}"
@@ -399,12 +457,18 @@ class visadevice_base(object):
             visadevice_base.close_instrument(self, inst_nr)
             raise
 
-        if len(context) == 0 or "cmds_init" not in context or len(context["cmds_init"]) == 0:
-            self.logger.debug(f'No suitable commands for {resource_name} with IDN "{idn}".')
+        if (
+            len(context) == 0
+            or "cmds_init" not in context
+            or len(context["cmds_init"]) == 0
+        ):
+            self.logger.debug(
+                f'No suitable commands for {resource_name} with IDN "{idn}".'
+            )
             try:
                 inst.close()
             except Exception:
-                pass
+                self.logger.debug(f"Closing {resource_name} failed", exc_info=True)
             self._inst_contexts[inst_nr]["opened"] = False
             self._inst_contexts[inst_nr]["inst"] = None
             if "reason" in context:
@@ -420,7 +484,7 @@ class visadevice_base(object):
 
         It must return at least a dict with the following keys:
         - "cmds_init": a list of commands to initialize the instrument for testing. If absent or empty, the test will be skipped for that instrument.
-                       If you want to skip sending init commands, make cmds_init a list with a single empty string, like [" "]. 
+                       If you want to skip sending init commands, make cmds_init a list with a single empty string, like [" "].
         - "cmd_errq": the command to query the error queue of the instrument, after the init. If empty, no error checking will be performed.
 
         :param inst_nr: The instrument number
@@ -432,7 +496,11 @@ class visadevice_base(object):
         :return: a dict with all test specific information for the instrument. Will be empty if the instrument doe snot support the test, test will be skipped.
         :rtype: dict
         """
-        if type(self) is visadevice_base and self.resource_type == "gateway" and idn.startswith("Bateau,ieee488_device,"):
+        if (
+            type(self) is visadevice_base
+            and self.resource_type == "gateway"
+            and idn.startswith("Bateau,ieee488_device,")
+        ):
             # Only Basic resets a confirmed fixture; subclasses use their own test setup.
             return {"cmds_init": ["*RST"], "cmd_errq": ":SYST:ERR?"}
         if "HP859" in idn:
@@ -466,7 +534,9 @@ class visadevice_base(object):
                 else:
                     inst.write(cmd)
             except pyvisa.VisaIOError as e:
-                self.logger.error(f"Failed to write command '{cmd}' to instrument {inst_nr}: {e}")
+                self.logger.error(
+                    f"Failed to write command '{cmd}' to instrument {inst_nr}: {e}"
+                )
                 return False
         return self.check_errors(inst_nr, context)
 
@@ -480,7 +550,7 @@ class visadevice_base(object):
         :return: True if no errors were found, False otherwise
         :rtype: bool
         """
-        if "cmd_errq" in context and context["cmd_errq"]:
+        if context.get("cmd_errq"):
             if context["cmd_errq"].strip() == "":
                 return True
             try:
@@ -488,22 +558,20 @@ class visadevice_base(object):
                 self.logger.debug(f"Instrument {inst_nr} error queue: {err}")
                 # Check if the error is not "0", "+0", "-0", "No error", or empty
                 # The last one is a special case for the HP8590, which returns an empty string when there are no errors.
-                if not (
-                    err.startswith("0")
-                    or err.startswith("+0")
-                    or err.startswith("-0")
-                    or err.startswith("No error")
-                    or len(err) == 0
-                ):
+                if not (err.startswith(("0", "+0", "-0", "No error")) or len(err) == 0):
                     self.logger.error(f"Instrument {inst_nr} error: {err}")
                     return False
             except pyvisa.VisaIOError as e:
-                self.logger.error(f"Failed to query error queue for instrument {inst_nr}: {e}")
+                self.logger.error(
+                    f"Failed to query error queue for instrument {inst_nr}: {e}"
+                )
                 return False
         return True
 
     def _log_incomplete_result(self) -> None:
-        self.logger.warning("overall test result: INCOMPLETE, see above for more information")
+        self.logger.warning(
+            "overall test result: INCOMPLETE, see above for more information"
+        )
 
     def run(self, test: int) -> bool:
         """Run the tests for all instruments in the specified range.
@@ -519,7 +587,7 @@ class visadevice_base(object):
         :return: True if all tests passed, False otherwise
         :rtype: bool
         """
-        self.logger.info(f"Start")
+        self.logger.info("Start")
         all_passed = True
         # reset counters for this run
         self.skipped = 0
@@ -533,22 +601,30 @@ class visadevice_base(object):
             try:
                 r, reason = self.open_instrument(inst_nr, test)
             except IncompleteTest as exc:
-                self.logger.warning(f"INCOMPLETE instrument {inst_nr} at {resource_name}: {exc}")
+                self.logger.warning(
+                    f"INCOMPLETE instrument {inst_nr} at {resource_name}: {exc}"
+                )
                 self.incomplete += 1
                 all_passed = False
                 continue
             if r > 0:
-                self.logger.error(f"Failed to setup instrument {inst_nr} at {resource_name}: {reason}")
+                self.logger.error(
+                    f"Failed to setup instrument {inst_nr} at {resource_name}: {reason}"
+                )
                 self.failed += 1
                 all_passed = False
                 continue
             elif r < 0:
-                self.logger.warning(f"Skipping instrument {inst_nr} at {resource_name}: {reason}")
+                self.logger.warning(
+                    f"Skipping instrument {inst_nr} at {resource_name}: {reason}"
+                )
                 self.skipped += 1
                 continue
 
             if not self.initialize_instrument(inst_nr, context):
-                self.logger.error(f"Failed to initialize instrument {inst_nr} at {resource_name}")
+                self.logger.error(
+                    f"Failed to initialize instrument {inst_nr} at {resource_name}"
+                )
                 all_passed = False
                 self.close_instrument(inst_nr)
                 self.failed += 1
@@ -557,7 +633,9 @@ class visadevice_base(object):
             try:
                 passed = self.test_instrument(inst_nr, context, test)
             except IncompleteTest as exc:
-                self.logger.warning(f"INCOMPLETE instrument {inst_nr} at {resource_name}: {exc}")
+                self.logger.warning(
+                    f"INCOMPLETE instrument {inst_nr} at {resource_name}: {exc}"
+                )
                 self.incomplete += 1
                 all_passed = False
             else:
@@ -572,14 +650,16 @@ class visadevice_base(object):
             if self.incomplete:
                 self._log_incomplete_result()
             elif self.skipped == 0:
-                self.logger.info(f"OK")
+                self.logger.info("OK")
             else:
                 if self.succeeded == self.skipped:
-                    self.logger.info(f"SKIPPED")
+                    self.logger.info("SKIPPED")
                 else:
-                    self.logger.info(f"OK, but {self.skipped} instrument(s) were skipped")
+                    self.logger.info(
+                        f"OK, but {self.skipped} instrument(s) were skipped"
+                    )
         else:
-            self.logger.error(f"FAILED")
+            self.logger.error("FAILED")
 
         return all_passed
 
@@ -605,21 +685,31 @@ class visadevice_base(object):
         return True
 
     def close_instrument(self, inst_nr: int) -> bool:
-        if self._inst_contexts[inst_nr]["inst"] is not None:
-            if self._inst_contexts[inst_nr]["opened"]:
-                self.logger.debug(f"Closing instrument {inst_nr} at {self._inst_contexts[inst_nr]['resource_name']}")
-                try:
-                    self.logger.debug(f"Setting instrument {inst_nr} at {self._inst_contexts[inst_nr]['resource_name']} to local mode")
-                    self._inst_contexts[inst_nr]["inst"].control_ren(pyvisa.constants.RENLineOperation.address_gtl) # local, for that instrument
-                except Exception as e:
-                    pass                   
-                try:
-                    self._inst_contexts[inst_nr]["inst"].close()
-                except Exception as e:
-                    self.logger.warning(f"Error during closing instrument {inst_nr}: {e}")
-                    sleep(0.1)  # give it a moment to close
-                self._inst_contexts[inst_nr]["opened"] = False
-                self._inst_contexts[inst_nr]["inst"] = None
+        if (
+            self._inst_contexts[inst_nr]["inst"] is not None
+            and self._inst_contexts[inst_nr]["opened"]
+        ):
+            self.logger.debug(
+                f"Closing instrument {inst_nr} at {self._inst_contexts[inst_nr]['resource_name']}"
+            )
+            try:
+                self.logger.debug(
+                    f"Setting instrument {inst_nr} at {self._inst_contexts[inst_nr]['resource_name']} to local mode"
+                )
+                self._inst_contexts[inst_nr]["inst"].control_ren(
+                    pyvisa.constants.RENLineOperation.address_gtl
+                )  # local, for that instrument
+            except Exception:
+                self.logger.debug(
+                    f"Setting instrument {inst_nr} to local failed", exc_info=True
+                )
+            try:
+                self._inst_contexts[inst_nr]["inst"].close()
+            except Exception as e:  # noqa: BLE001
+                self.logger.warning(f"Error during closing instrument {inst_nr}: {e}")
+                sleep(0.1)  # give it a moment to close
+            self._inst_contexts[inst_nr]["opened"] = False
+            self._inst_contexts[inst_nr]["inst"] = None
         return True
 
 

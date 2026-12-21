@@ -262,6 +262,13 @@ Note that `EOS` and use of `EOI` are made to be mutually exclusive in this devic
   - `{USECS}` is the delay time in microseconds. Capped between 0 and 10000000 (10 secs). 0 means: no timeout. If you set it to a small value, data will be lost. Default: 0 (disabled).
 - `T3?` Returns the value (in decimal) of the time set by `T3 {USECS}`
 
+**Serial console**:
+
+- `DEBUG {LEVEL}` selects the output on the serial console, like the menu's `d` command, where
+  - `{LEVEL}` is 0 (disabled), 1 (enabled: received and transmitted data bytes, and going off and on the bus) or 2 (verbose: also remote/local and addressing changes). Other values are a parameter error.
+  - The level is not saved: it returns to its default after a reset or power cycle. `*RST` does not change it. Tests 20 and 23 use it, so no menu step is needed after a reset.
+- `DEBUG?` returns the current level (0-2).
+
 The serial interface menu also gives control over some of these parameters, but is more fine grained for some, and without limit checking. It also allows debug output over the serial port.
 
 ## Building and flashing
@@ -290,9 +297,10 @@ Abbreviated usage:
 python3 visatest -h
 
 usage: python3 visatest [-h] [-t {vxi11,hislip,socket,gateway}] [-p PORT] [-a ADDRESSES] [-V {py,ni,keysight,rs}]
-                        [-T TEST [TEST ...]] [-cs] [--protocol-gpib GPIB0::INTFC] [--protocol-console ASRL_RESOURCE]
+                        [-T TEST [TEST ...]] [-cs] [--protocol-gpib GPIB0::INTFC] [--fixture-console ADDRESS=PORT]
+                        [--fixture-console-log DIRECTORY]
                         [--gateway-interface GATEWAY_INTERFACE] [--gateway-pass-control-address ADDRESS]
-                        [--gateway-isolated-bus] [--gateway-console ADDRESS=ASRL_RESOURCE] [--gateway-peer-server HOST]
+                        [--gateway-isolated-bus] [--gateway-peer-server HOST]
                         [--gateway-evidence JSON] [--gateway-run-id GATEWAY_RUN_ID] [-L {DEBUG,INFO,WARNING,ERROR,CRITICAL}]
                         [--tshark INTERFACE DIRECTORY] [--tshark-gateway-side] [--logic-analyzer {manual,auto} DIRECTORY]
                         [--logic-analyzer-map JSON] [-o FILE] [--discover [id]]
@@ -317,7 +325,7 @@ options:
                         Examples: '1' or '1;2,0;2,1'. Ignored for socket; normally 0 for HiSLIP and VXI-11.
   -V, --visa-provider {py,ni,keysight,rs}
                         Select the VISA provider for tests 1–22, --discover and --attributes.
-                        Test 23 also uses it for fixture consoles, not for gateway RPC. Default: system provider.
+                        Default: system provider.
                         Use 'py' for pyvisa-py, 'ni' for NI-VISA, 'keysight' for Keysight VISA, 'rs' for R&S VISA.
                         Use --info or pyvisa-info to list available providers.
   -T, --test TEST [TEST ...]
@@ -354,8 +362,19 @@ options:
                         Optional for long-transfer tests 11–12: adjust the chunk size for gateways that need it.
   --protocol-gpib GPIB0::INTFC
                         Required for local GPIB tests 20–22: select a dedicated bus (uses IFC and changes REN).
-  --protocol-console ASRL_RESOURCE
-                        Required for REN lockout test 20: select the fixture's verbose VISA serial console.
+  --fixture-console ADDRESS=PORT
+                        For REN lockout test 20, the trigger and remote/local observations in test 23,
+                        and --fixture-console-log: map each fixture's 115200-baud serial console to its address,
+                        exactly as given with -a. Repeat per fixture.
+                        PORT is a serial device (e.g. /dev/cu.usbmodem1234 or COM3) or a pyserial URL; it does not use VISA.
+                        Each console is opened once at startup to check it; a failure lists the serial ports found.
+                        The tests select verbose console output with the fixture's DEBUG command, and restore it afterwards.
+                        They then require the console to log an *IDN? exchange in full, which proves that the port is that
+                        fixture's console and that no other program (such as a serial monitor) is reading it.
+  --fixture-console-log DIRECTORY
+                        Save the output of each --fixture-console during each selected test, as one timestamped log
+                        per test and fixture. Off by default. Only the tests that use a console select verbose output;
+                        others log at the fixture's current DEBUG level.
   --gateway-interface GATEWAY_INTERFACE
                         Select the gateway SICL interface for all tests. Default: gpib0.
   --gateway-pass-control-address ADDRESS
@@ -363,8 +382,6 @@ options:
                         Restore control outside the suite before reuse.
   --gateway-isolated-bus
                         Required for live raw-RPC tests 23–27: confirm an isolated, quiescent fixture bus.
-  --gateway-console ADDRESS=ASRL_RESOURCE
-                        For trigger and remote/local observations in test 23: map a verbose serial console to each peer.
   --gateway-peer-server HOST
                         Optional for test 25: supply a second LAN server for the cross-server lock check.
   --gateway-evidence JSON
@@ -380,18 +397,19 @@ options:
                         Required with --gateway-evidence for tests 23–26. The manifest must match this run ID,
                         gateway host, GPIB interface and ordered device addresses. Not required for --tshark alone.
   --tshark INTERFACE DIRECTORY
-                        Save one LAN pcapng per selected gateway evidence test (23–26). Off by default.
-                        A client capture can establish disconnect-channels in test 26, not gateway transmit order.
+                        Save one LAN pcapng per selected LAN test (1–19, 23–26). Off by default.
+                        Tests 23–26 also check RPC calls in it. A client capture can establish disconnect-channels
+                        in test 26, not gateway transmit order.
                         No LAN capture replaces physical GPIB traces, fixture observations or controlled fault tests.
   --tshark-gateway-side
                         Let test 26 verify from the capture the exact packet order at the gateway.
                         Use only with a gateway-link tap or an order-preserving mirror of the gateway port,
                         specifying otherwise may lead to false test results.
   --logic-analyzer {manual,auto} DIRECTORY
-                        Trace the GPIB bus with a DSView logic analyzer (dsview-ctl) in tests 23–27. Off by default.
-                        Saves one VCD per case of 23–26 and per bus phase of 27, for --gateway-evidence review.
+                        Trace the GPIB bus with a DSView logic analyzer (dsview-ctl) in each selected test. Off by default.
+                        Saves one VCD per case of 23–26, per bus phase of 27 and per test otherwise.
                         Choose manual to start and set up DSView yourself, or auto to let the suite do it.
-                        A trace that does not cover its operations leaves the check INCOMPLETE.
+                        In tests 23–27, a trace that does not cover its operations leaves the check INCOMPLETE.
                         With sigrok-cli installed, the traces are decoded to check partial byte counts,
                         serialization, serial polls and control sequences automatically.
                         auto: the suite starts a headless DSView if none is running, selects the first analyzer,
@@ -443,6 +461,50 @@ commands but cannot independently observe the resulting state, so successful
 commands are also reported as `INCOMPLETE`. If REN control is unsupported, use
 a backend and instrument that support it.
 
+### Evidence files
+
+Three optional captures save evidence for each selected test, in the directory given
+with the option. All are off by default and can be combined. The file names start
+with the test number, and the log names each file as it is created.
+
+| Capture | Option | Tests | Files |
+| --- | --- | --- | --- |
+| LAN (TShark) | `--tshark INTERFACE DIRECTORY` | 1–19 and 23–26, which send LAN traffic. Tests 20–22 use local GPIB, and test 27 is not captured. | One `test-NN-<random>.pcapng` per test, filtered on the device or gateway IP. |
+| GPIB bus (logic analyzer) | `--logic-analyzer {manual,auto} DIRECTORY` | All | One `test-NN-MM-<case>-<random>.vcd` per case of 23–26 and per bus phase of 27; one per whole test otherwise. `-incomplete.vcd` if the capture ended before its operations. |
+| Fixture serial console | `--fixture-console-log DIRECTORY`, with `--fixture-console` | All | One `test-NN-console-<address>-<random>.log` per test and fixture, with the time of each line, in the run log's format. |
+
+The files are saved whether a test passes or not. When a test fails or is
+incomplete, the log says where its evidence is:
+
+- In tests 23–26, each `FAIL` or `INCOMPLETE` case line ends with
+  `[evidence: …]`. It names the case's own GPIB trace, the test's network
+  capture and the console logs.
+- After any test that fails or is incomplete, one line lists all of its
+  evidence files. If there are none, it names the options that would have
+  saved them.
+
+The suite itself checks only some of these files: the TShark captures of tests
+23–26, and the decoded VCDs of the
+[cases listed below](#decoding-traces-with-sigrok-cli). In tests 1–22 and
+27, the traces and captures support investigating a result; they don't change
+it, and a trace that ended early is only reported. To correlate the files, use
+the order of events: the console log and the run log share wall-clock times, but
+the GPIB traces have their own clock.
+
+Only tests 20 and 23 switch the fixture console to verbose output (`DEBUG 2`).
+The other tests record it at the fixture's current debug level: set it to
+`DEBUG 2` through the fixture's menu if those console logs should show
+addressing, remote/local state and each received and sent byte.
+
+These results need evidence that a person reviews:
+
+| Test | Evidence to review |
+| --- | --- |
+| **19 — Remote/Local** | Always `INCOMPLETE`: the suite cannot observe the remote/local state. Check the `Remote`/`Local` lines in the console log (fixture at `DEBUG 2`) or the REN, ATN and GTL/LLO activity in the GPIB trace. |
+| **23–26** | The `--gateway-evidence` entries that the suite cannot measure on your bench. See [Clearing `INCOMPLETE` gateway checks](#clearing-incomplete-gateway-checks) and [Creating evidence the suite cannot measure](#creating-evidence-the-suite-cannot-measure). `timeout-disable` (25) always needs one; `abort-reply-order` (26) needs one unless a gateway-side tap is used. |
+| **27 — P0** | The GPIB traces, for the physical bus behavior that RPC replies cannot show (END, ATN/REN, IFC and Pass Control). The suite doesn't decode them. |
+| **Power-on states** | A triggered capture you arm yourself; see [Manual traces for other tests](#manual-traces-for-other-tests). |
+
 ### Tests 20–22: local GPIB protocol
 
 **Note: this is untested for now**
@@ -454,16 +516,27 @@ gateway or a second test device.
 
 | Test | Device and connections required |
 | --- | --- |
-| **20 — REN clears lockout** | One device running this repository's firmware, plus its 115200-baud VISA serial console (`--protocol-console`). Use the firmware's `d` menu command to select **verbose** debug output; the test reads the remote/local state messages from that console. |
+| **20 — REN clears lockout** | One device running this repository's firmware, plus its 115200-baud serial console, mapped to the device's address with `--fixture-console ADDRESS=PORT`. The test selects **verbose** debug output with the firmware's `DEBUG 2` command, checks that the console logs an `*IDN?` exchange in full, reads the remote/local state messages from that console, then restores the previous level. |
 | **21 — Repeated serial-poll RQS** | One device running this firmware. It must respond to `*CLS` and `SRQ` and report RQS on two reads in the same serial poll. No serial console. |
 | **22 — Extended talker OSA** | One device running this firmware, configured with a secondary address and with EOI enabled on replies. Pass `-a primary,secondary`. The test checks the firmware's `*IDN?` response after matching addressing. No serial console. |
 
 If one of these tests is selected without its required interface, console, or
-secondary address, it reports `INCOMPLETE`.
+secondary address, it reports `INCOMPLETE`. The fixture consoles are opened
+directly with pyserial (in `requirements.txt`), independently of the VISA
+provider. A `--fixture-console` port that cannot be opened stops the run at
+startup, with a list of the serial ports found.
+
+Before observing a fixture, tests 20 and 23 send it `*IDN?` over GPIB and
+require its console to log every received (`RX`) and sent (`TX`) byte of that
+exchange. The reply contains the fixture's address, so this proves that the
+port is that fixture's console. It also detects another program reading the
+same port, such as a serial monitor: on macOS and Linux, each byte goes to only
+one of the readers. Either fault makes the test `INCOMPLETE`, with the bytes
+that were logged.
 
 ```sh
 python3 tests/visatest -a 5,1 -T 20 21 22 \
-  --protocol-gpib GPIB0::INTFC --protocol-console 'ASRL3::INSTR'
+  --protocol-gpib GPIB0::INTFC --fixture-console '5,1=/dev/cu.usbmodem1234'
 ```
 
 ### Tests 23–27: LAN gateway raw-RPC checks
@@ -492,7 +565,7 @@ use a supported HP instrument as its second SRQ requester.
 
 | Test | Firmware fixtures on the gateway bus | Additional hardware or connections |
 | --- | --- | --- |
-| **23 — Clear, trigger, remote/local** | Three fixtures for complete coverage. Two distinguish selected clear from universal clear and provide a target and an excluded peer for remote/local; the full trigger routing check needs two addressed listeners and a third excluded peer. | No second gateway. Give each fixture its own verbose 115200-baud VISA serial console (`--gateway-console ADDRESS=ASRL_RESOURCE`) for trigger and remote/local observations. |
+| **23 — Clear, trigger, remote/local** | Three fixtures for complete coverage. Two distinguish selected clear from universal clear and provide a target and an excluded peer for remote/local; the full trigger routing check needs two addressed listeners and a third excluded peer. | No second gateway. Give each fixture its own 115200-baud serial console (`--fixture-console ADDRESS=PORT`) for trigger and remote/local observations. The test selects verbose output with `DEBUG 2`, checks that each console logs an `*IDN?` exchange in full, and restores each fixture's previous level. |
 | **24 — Interrupts, SRQ, serial poll** | One firmware fixture for the single-requester checks. For overlapping requests, add a second firmware fixture or an HP 66332A, 6634B, or 859x spectrum analyzer. | No second gateway or serial console. The gateway must be able to connect back to the test host for interrupt callbacks. |
 | **25 — Locks, timeouts, ordering** | One firmware fixture for contention and staged transfers. | A second VXI-11 LAN server is needed **only** for the optional cross-server lock check (`--gateway-peer-server HOST`). Both servers must reach the **same physical fixture** at the same interface name and address; a second copy of the fixture does not test cross-server locking. No serial console. |
 | **26 — Errors, abort, disconnect recovery** | One firmware fixture for slow transfers, abort and reconnect. | No second gateway or serial console. If a transfer finishes before the abort can be observed, a fixture that can pause at a byte boundary is needed for that check. |
@@ -513,7 +586,7 @@ stream mode, then rerun; a VCD alone is not a reviewed evidence entry.
 
 | Test | What is needed to complete an `INCOMPLETE` check |
 | --- | --- |
-| **23 — Control** | List 2 distinct fixtures for clear and 3 for full trigger routing with `-a`. Map each required fixture to its own verbose serial console using `--gateway-console`. For the `control.*` entries, run with `--logic-analyzer` and sigrok-cli; otherwise review each bus/RPC trace against its request/XID and reply. |
+| **23 — Control** | List 2 distinct fixtures for clear and 3 for full trigger routing with `-a`. Map each required fixture to its own serial console using `--fixture-console`. For the `control.*` entries, run with `--logic-analyzer` and sigrok-cli; otherwise review each bus/RPC trace against its request/XID and reply. |
 | **24 — Interrupts** | Add a second addressed requester for overlapping SRQ; use IPv4 and allow gateway-to-host callbacks. For `interrupt.serial_poll_trace`, run with `--logic-analyzer` and sigrok-cli, or review SRQ edges and serial-poll/RQS. TShark needs one unambiguous flow including its SYN. |
 | **25 — Ordering/timeouts** | Run with `--logic-analyzer` and sigrok-cli, or count partial-write handshakes in `accepted_bytes` and review overlapping calls and noninterleaved bus transfers. Stage a bounded timeout-disable stall/release or review why that facility is not applicable. |
 | **26 — Recovery** | Run with `--logic-analyzer` and sigrok-cli, or count partial-transfer handshakes. Gate the peer mid-transfer and abort before the RPC timeout. For abort-reply order, capture at a gateway-side tap with `--tshark-gateway-side` or [provide reviewed evidence](#creating-evidence-the-suite-cannot-measure). |
@@ -529,8 +602,9 @@ python3 tests/visatest 192.168.7.133 -t gateway -V py -a 5 \
 ```
 
 Replace `en8` with your actual interface, and `logs` with the directory in which to logs. 
-With `-T 0` only tests 23–26 are captured. Each gets a new gateway-filtered pcapng, including on a test failure
-or safety stop. If you do not use this option, no TShark installation is needed.
+With `-T 0`, tests 1–19 and 23–26 are captured (see [Evidence files](#evidence-files)). Each gets a new
+gateway-filtered pcapng, including on a test failure or safety stop. If you do not use this option, no TShark
+installation is needed.
 
 #### GPIB bus traces with a logic analyzer
 
@@ -550,7 +624,7 @@ LAN and the bus side of the same run.
 | **25 — Locking, ordering** | `same-target-order` and `partial-timeout-write` (both automatic when decoded); `timeout-disable` only if the gateway has such a facility. | Noninterleaved bus transfers for overlapping same-target calls; the number of data bytes accepted (DAV/NRFD/NDAC handshakes) before the write timed out. |
 | **26 — Recovery** | `partial-timeout-read`, `partial-abort-read`, `partial-abort-write` (automatic when decoded). | Accepted data bytes before the timeout or abort, counted from handshakes, not copied from the RPC reply. `abort-exclusions` and `device-io-errors` are measured without the analyzer; `abort-reply-order` and `disconnect-channels` are LAN checks (TShark). |
 | **27 — P0** | When you want bus evidence for what RPC replies cannot show. | Addressing and END (EOI with the last byte), Send Command bytes, ATN/REN control, IFC pulse, and with `--gateway-pass-control-address` the TCT command and the handoff. |
-| **1–22** | Not automated. Use the [manual recipe](#manual-traces-for-other-tests) when checking bus behavior, mainly for 20 (REN/LLO), 21 (serial poll/RQS) and 22 (extended talker, OSA). | As required by the check you make. |
+| **1–22** | Not needed for a verdict. Each test gets one trace, for investigating a result, mainly for 19 (remote/local), 20 (REN/LLO), 21 (serial poll/RQS) and 22 (extended talker, OSA). The suite doesn't decode it. | As required by the check you make. |
 
 You don't need it for ordinary runs of tests 1–22, for LAN-only checks, or if
 the manifest already holds reviewed traces from other equipment. A logic
@@ -724,14 +798,16 @@ python3 tests/visatest 192.168.7.133 -t gateway -a 5 --gateway-isolated-bus -T 2
   the analyzer's profile.
 - **Captures:** tests 23–26 get one capture per case and test 27 one per bus
   phase (device-link I/O per address, interface-link I/O, Send Command, ATN/REN,
-  IFC and Pass Control). Other tests aren't captured, also with `-T 0`. Each
+  IFC and Pass Control). Other tests get one capture for the whole test. Each
   capture starts at once (the trigger is ignored) about 0.2 s before the case
   and is stopped after it. It is saved as
   `DIRECTORY/test-NN-MM-<case>-<random>.vcd`, and the log names the file with
   its case.
 - **Coverage:** if the capture ended by itself before the case finished
   (duration or buffer exhausted), the file is kept as `...-incomplete.vcd` and
-  a passing case becomes `INCOMPLETE`. A failing case stays failed.
+  a passing case becomes `INCOMPLETE`. A failing case stays failed. In tests
+  1–22, an early end is only reported: long tests, such as the long reads and
+  writes, can need a longer duration or stream mode.
 - **Errors:** if `dsview-ctl` fails, the runner stops with exit code 1 after the
   case's own cleanup. A tool failure while a case is already failing is logged
   without hiding that failure.
@@ -747,8 +823,9 @@ analyzer and the LAN capture don't share a clock: correlate them by sequence
 
 ##### Manual traces for other tests
 
-For tests 1–22 or a power-on check, arm a triggered capture yourself, then
-start the test or the power-up in another terminal:
+For a capture that starts at a bus event, such as a power-on check, arm a
+triggered capture yourself (without `--logic-analyzer`), then start the test or
+the power-up in another terminal:
 
 ```sh
 dsview-ctl trigger 0=falling --position 10    # first ATN assertion
@@ -811,8 +888,8 @@ Example P1 run:
 
 ```sh
 python3 tests/visatest 192.0.2.10 --type gateway -a '5;6;7' -T 23 24 25 26 \
-  --gateway-isolated-bus --gateway-console '5=ASRL3::INSTR' \
-  --gateway-console '6=ASRL4::INSTR' --gateway-console '7=ASRL5::INSTR'
+  --gateway-isolated-bus --fixture-console '5=COM3' \
+  --fixture-console '6=COM4' --fixture-console '7=COM5'
 ```
 
 Test 27 is P0 and is last in the numbered sequence because Pass Control can
@@ -840,6 +917,29 @@ on a production bus. Bus-level signal effects still need a GPIB analyzer
 LAN RPC replies alone do not prove the physical TCT/IFC/ATN/EOI behavior.
 
 To run the gateway unit tests without hardware, use `python3 -m unittest discover -s tests/unit` from the repository root.
+
+## Linting before each commit
+
+[Ruff](https://docs.astral.sh/ruff/) checks and formats the Python test suite,
+with its default rules and the settings in [pyproject.toml](pyproject.toml).
+Passing both checks is mandatory before every commit: the versioned hook
+[.githooks/pre-commit](.githooks/pre-commit) runs `ruff check` and
+`ruff format --check` on the staged files and blocks the commit if either fails.
+Git does not enable versioned hooks automatically, so enable it once per clone:
+
+```sh
+pip install -r requirements.txt   # installs ruff into .venv
+git config core.hooksPath .githooks
+```
+
+The hook uses `.venv/bin/ruff` if present, otherwise `ruff` on the `PATH`.
+It checks what will be committed (the index), not the working tree. To fix
+reported issues, run `ruff check --fix .` and `ruff format .` from the
+repository root, then stage the result. Ruff also formats the Python code
+blocks in Markdown files. Use `# noqa: RULE` only where a rule conflicts with
+deliberate behaviour, and say why. For example, the broad `except Exception`
+handlers that report any VISA backend failure as a test failure carry
+`# noqa: BLE001`.
 
 # TODO
 

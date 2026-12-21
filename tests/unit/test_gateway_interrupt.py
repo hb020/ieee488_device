@@ -53,6 +53,7 @@ class Bench:
     def bus_result(self, key, description):
         def measured():
             raise IncompleteTest("not decoded")
+
         return measured
 
     @contextmanager
@@ -77,9 +78,16 @@ class Bench:
             raise AssertionError("Offline test permits only loopback")
         if self.channel is not None:
             return 29
-        if program != 0x0607B1 or version != 1 or family not in (0, 1) or (family and not self.udp_supported):
+        if (
+            program != 0x0607B1
+            or version != 1
+            or family not in (0, 1)
+            or (family and not self.udp_supported)
+        ):
             return 8
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM if family else socket.SOCK_STREAM)
+        sock = socket.socket(
+            socket.AF_INET, socket.SOCK_DGRAM if family else socket.SOCK_STREAM
+        )
         try:
             sock.settimeout(1)
             sock.connect((host, port))
@@ -108,7 +116,12 @@ class Bench:
         data = struct.pack(">11I", 37, 0, 2, 0x0607B1, 1, 30, 0, 0, 0, 0, len(handle))
         data += handle + b"\0" * (-len(handle) % 4)
         if self.channel.type == socket.SOCK_STREAM:
-            data = struct.pack(">I", 45) + data[:45] + struct.pack(">I", 0x80000000 | (len(data) - 45)) + data[45:]
+            data = (
+                struct.pack(">I", 45)
+                + data[:45]
+                + struct.pack(">I", 0x80000000 | (len(data) - 45))
+                + data[45:]
+            )
         self.channel.sendall(data)
 
     def enable_srq(self, lid, enable, handle):
@@ -172,7 +185,9 @@ class InterruptTests(unittest.TestCase):
 
     def assert_restored(self, bench):
         self.assertIsNone(bench.channel)
-        self.assertFalse(bench.active_links or bench.requests or bench.enabled or bench.output)
+        self.assertFalse(
+            bench.active_links or bench.requests or bench.enabled or bench.output
+        )
 
     def test_channels_serial_poll_gates_and_evidence(self):
         bench = Bench()
@@ -182,19 +197,25 @@ class InterruptTests(unittest.TestCase):
         check = bench.bus_checks["interrupt.serial_poll_sequence"]
         poll = lambda status: ("/18", "/45", f"{status:02x}!", "/19", "/5f")
         check(trace(*poll(0), *poll(0x41), *poll(1), *poll(0)))
-        with self.assertRaisesRegex(AssertionError, r"\[5: 00, 5: 41, 5: 41, 5: 01, 5: 00\]"):  # interface error 8 also polled
+        with self.assertRaisesRegex(
+            AssertionError, r"\[5: 00, 5: 41, 5: 41, 5: 01, 5: 00\]"
+        ):  # interface error 8 also polled
             check(trace(*poll(0), *poll(0x41), *poll(0x41), *poll(1), *poll(0)))
 
         # Item n spans samples 100n-100n+50; each poll has five items. SRQ is asserted before the second poll.
         polls = (*poll(0), *poll(0x41), *poll(1), *poll(0))
         srq = bench.bus_checks["interrupt.serial_poll_srq"]
         srq(trace(*polls, srq=[(0, 1), (300, 0), (720, 1)]))
-        with self.assertRaisesRegex(AssertionError, r"\[LL, HH, HL, LL\]"):  # released only at the next poll
+        with self.assertRaisesRegex(
+            AssertionError, r"\[LL, HH, HL, LL\]"
+        ):  # released only at the next poll
             srq(trace(*polls, srq=[(0, 1), (300, 0), (1220, 1)]))
         with self.assertRaisesRegex(AssertionError, "asserted 2 times"):
             srq(trace(*polls, srq=[(0, 1), (300, 0), (720, 1), (1460, 0), (1480, 1)]))
         gates = bench.bus_checks["interrupt.gates_srq"]
-        with self.assertRaisesRegex(AssertionError, r"\[HL\], expected \[HL, HL, HL, HL\]"):
+        with self.assertRaisesRegex(
+            AssertionError, r"\[HL\], expected \[HL, HL, HL, HL\]"
+        ):
             gates(trace(*poll(0x40), srq=[(0, 1), (10, 0), (220, 1)]))
 
     def test_optional_udp_rejection_does_not_need_a_requester(self):
@@ -215,7 +236,10 @@ class InterruptTests(unittest.TestCase):
     def test_accept_discards_an_unselected_peer(self):
         wrong, right = Mock(), Mock()
         listener = Mock()
-        listener.accept.side_effect = [(wrong, ("127.0.0.2", 5001)), (right, ("127.0.0.1", 5002))]
+        listener.accept.side_effect = [
+            (wrong, ("127.0.0.2", 5001)),
+            (right, ("127.0.0.1", 5002)),
+        ]
         with patch.object(intr, "_ready", return_value=True):
             self.assertIs(intr._accept(listener, "127.0.0.1"), right)
         wrong.close.assert_called_once_with()
@@ -229,8 +253,12 @@ class InterruptTests(unittest.TestCase):
         self.assert_restored(bench)
 
     def test_rejects_missing_wrong_extra_and_spurious_overlap_events(self):
-        for fault, expected in (("requester only", "Missing"), ("wrong handle", "Unexpected"),
-                                ("duplicate", "Unexpected"), ("per-requester edge", "Unexpected")):
+        for fault, expected in (
+            ("requester only", "Missing"),
+            ("wrong handle", "Unexpected"),
+            ("duplicate", "Unexpected"),
+            ("per-requester edge", "Unexpected"),
+        ):
             with self.subTest(fault=fault):
                 bench = Bench()
                 bench.fault = fault

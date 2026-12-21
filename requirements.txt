@@ -2,6 +2,12 @@ pyusb>=1.3.1
 PyVISA>=1.16.2
 psutil>=7.2.2
 zeroconf>=0.150.0
+# pyserial opens the --fixture-console fixture consoles directly (and serves pyvisa-py ASRL resources)
+pyserial>=3.0
+# typing_extensions provides typing.Self on Python 3.10
+typing_extensions>=4.0
+# ruff lints and formats the test suite; .githooks/pre-commit runs it before each commit
+ruff>=0.17.8
 # pyvisa-py: I want at least pyvisa-py-0.8.2.dev59+g7a5b5dcdc
 # change this to "pyvisa-py>=0.8.2" when pyvisa-py-0.8.2 is released
--e file:///Users/hboot/Documents/workspace/pyvisa-py#egg=pyvisa-py
+pyvisa-py @ git+https://github.com/pyvisa/pyvisa-py.git@main

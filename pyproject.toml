@@ -1,0 +1,7 @@
+# Lint and format settings for the Python test suite (tests/).
+# Ruff's default rule set and 88-column line length apply; the pre-commit hook
+# in .githooks/pre-commit runs `ruff check` and `ruff format --check`.
+[tool.ruff]
+# The suite uses PEP 604 unions at runtime (for example the Console alias in
+# tests/visatest/fixture_console.py), so Python 3.10 is the minimum.
+target-version = "py310"

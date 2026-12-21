@@ -10,7 +10,7 @@ logger = logging.getLogger(__name__)
 class visadevice_longwr(visadevice_base.visadevice_base):
     required_instrument_fixture = "ieee488_device firmware"
 
-#region overrides
+    # region overrides
     ###############################################################################################
     @classmethod
     def testmethods(cls) -> list[str]:
@@ -21,12 +21,16 @@ class visadevice_longwr(visadevice_base.visadevice_base):
         cmd_write = context["cmd_write"]
         check_function = context["check_function"]
         check_len = context["check_len"]
-        expected_reply = context.get("expected_reply", "")      
-        
+        expected_reply = context.get("expected_reply", "")
+
         self.logger.debug(f"instrument nr {inst_nr}: sending command: {cmd_write}")
         if check_function is not None:
-            if not check_function(inst_nr, context, cmd_write, check_len, expected_reply):
-                self.logger.error(f"instrument nr {inst_nr}: reply check failed for command: {cmd_write}")
+            if not check_function(
+                inst_nr, context, cmd_write, check_len, expected_reply
+            ):
+                self.logger.error(
+                    f"instrument nr {inst_nr}: reply check failed for command: {cmd_write}"
+                )
                 return False
         else:
             self.logger.error(f"instrument nr {inst_nr}: no check_function defined")
@@ -35,7 +39,11 @@ class visadevice_longwr(visadevice_base.visadevice_base):
 
     def get_instrument_commands(self, inst_nr: int, idn: str, test: int) -> dict:
         ret = super().get_instrument_commands(inst_nr, idn, test)
-        cmds_init = ret["cmds_init"][:]  # make a copy of the list, so that I only overwrite the commands I want to change, and keep the rest of the commands from the base class
+        cmds_init = ret[
+            "cmds_init"
+        ][
+            :
+        ]  # make a copy of the list, so that I only overwrite the commands I want to change, and keep the rest of the commands from the base class
         cmd_write = ""
         check_function = None
         check_len = 0
@@ -47,22 +55,39 @@ class visadevice_longwr(visadevice_base.visadevice_base):
             check_len = datalen
 
         if check_function is None:
-            raise IncompleteTest(f"long write requires an {self.required_instrument_fixture} fixture at this address")
-        
-        ret.update({"cmds_init": cmds_init, "cmd_write": cmd_write, "check_function": check_function, "check_len": check_len, "expected_reply": expected_reply})
+            raise IncompleteTest(
+                f"long write requires an {self.required_instrument_fixture} fixture at this address"
+            )
+
+        ret.update(
+            {
+                "cmds_init": cmds_init,
+                "cmd_write": cmd_write,
+                "check_function": check_function,
+                "check_len": check_len,
+                "expected_reply": expected_reply,
+            }
+        )
         return ret
-    
-#endregion
-#region private helpers
+
+    # endregion
+    # region private helpers
     ###############################################################################################
 
-#endregion
-#region the tests
+    # endregion
+    # region the tests
     ###############################################################################################
-            
-    def check_ieee488_device(self, inst_nr: int, context: dict, cmd_write: str, expected_len: int, expected_reply: str) -> bool:
+
+    def check_ieee488_device(
+        self,
+        inst_nr: int,
+        context: dict,
+        cmd_write: str,
+        expected_len: int,
+        expected_reply: str,
+    ) -> bool:
         """Check the ieee488_device instrument.
-        
+
         :param inst_nr: The instrument number
         :type inst_nr: int
         :param context: The instrument context
@@ -77,7 +102,7 @@ class visadevice_longwr(visadevice_base.visadevice_base):
         :rtype: bool
         """
         # A custom message with a length of expected_len is sent to the instrument
-        # The custom message is a string of sequential characters, 
+        # The custom message is a string of sequential characters,
         # starting with '0' and wrapping around to '0' after '~'
         # The reply must be '{expected_len},48,""'
         inst = context["inst"]
@@ -85,21 +110,24 @@ class visadevice_longwr(visadevice_base.visadevice_base):
         # else: 100us per character on a atmega4809, with overhead
         # timeout is in ms
         inst.timeout = expected_len * 0.15  # non-debug mode
-        if self.options.get("auto_chunk_size", False):
-            if expected_len > 20000:
-                inst.chunk_size = expected_len + 1000  # increase chunk size for large reads
-                self.logger.debug(f"instrument nr {inst_nr}: auto chunk size enabled, set chunk size to {inst.chunk_size} for expected length {expected_len}")                
+        if self.options.get("auto_chunk_size", False) and expected_len > 20000:
+            inst.chunk_size = expected_len + 1000  # increase chunk size for large reads
+            self.logger.debug(
+                f"instrument nr {inst_nr}: auto chunk size enabled, set chunk size to {inst.chunk_size} for expected length {expected_len}"
+            )
         try:
             reply = inst.query(cmd_write)
             self.logger.debug(f"instrument nr {inst_nr}: received reply: {reply}")
             reply = reply.strip()
             if reply != expected_reply:
-                self.logger.error(f"Reply \"{reply}\" does not match expected reply \"{expected_reply}\"")
+                self.logger.error(
+                    f'Reply "{reply}" does not match expected reply "{expected_reply}"'
+                )
                 return False
             return True
         except ValueError as e:
             self.logger.error(f"Failed to parse reply: {e}")
             return False
-    
-#endregion
 
+
+# endregion

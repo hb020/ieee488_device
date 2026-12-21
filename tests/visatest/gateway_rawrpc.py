@@ -6,8 +6,8 @@ import socket
 import struct
 from dataclasses import dataclass
 
+from typing_extensions import Self
 from visatest_outcomes import IncompleteTest
-
 
 logger = logging.getLogger(__name__)
 
@@ -40,23 +40,26 @@ DOCMD_IFC_CONTROL = 0x020010
 
 _RPC_NAMES = {
     PORTMAP_PROGRAM: ("Portmapper", {PORTMAP_GETPORT: "PMAPPROC_GETPORT"}),
-    VXI11_CORE_PROGRAM: ("VXI-11 Core", {
-        VXI11_CREATE_LINK: "CREATE_LINK",
-        VXI11_DEVICE_WRITE: "DEVICE_WRITE",
-        VXI11_DEVICE_READ: "DEVICE_READ",
-        13: "DEVICE_READSTB",
-        14: "DEVICE_TRIGGER",
-        15: "DEVICE_CLEAR",
-        16: "DEVICE_REMOTE",
-        17: "DEVICE_LOCAL",
-        18: "DEVICE_LOCK",
-        19: "DEVICE_UNLOCK",
-        20: "DEVICE_ENABLE_SRQ",
-        VXI11_DOCMD: "DEVICE_DOCMD",
-        VXI11_DESTROY_LINK: "DESTROY_LINK",
-        25: "CREATE_INTR_CHAN",
-        26: "DESTROY_INTR_CHAN",
-    }),
+    VXI11_CORE_PROGRAM: (
+        "VXI-11 Core",
+        {
+            VXI11_CREATE_LINK: "CREATE_LINK",
+            VXI11_DEVICE_WRITE: "DEVICE_WRITE",
+            VXI11_DEVICE_READ: "DEVICE_READ",
+            13: "DEVICE_READSTB",
+            14: "DEVICE_TRIGGER",
+            15: "DEVICE_CLEAR",
+            16: "DEVICE_REMOTE",
+            17: "DEVICE_LOCAL",
+            18: "DEVICE_LOCK",
+            19: "DEVICE_UNLOCK",
+            20: "DEVICE_ENABLE_SRQ",
+            VXI11_DOCMD: "DEVICE_DOCMD",
+            VXI11_DESTROY_LINK: "DESTROY_LINK",
+            25: "CREATE_INTR_CHAN",
+            26: "DESTROY_INTR_CHAN",
+        },
+    ),
     VXI11_ASYNC_PROGRAM: ("VXI-11 Async", {1: "DEVICE_ABORT"}),
 }
 
@@ -111,7 +114,7 @@ class XdrReader:
         end = self.offset + size
         if end > len(self.data):
             raise RpcError("Truncated XDR value")
-        value = self.data[self.offset:end]
+        value = self.data[self.offset : end]
         self.offset = end
         return value
 
@@ -134,7 +137,7 @@ class XdrReader:
         return value
 
     def remaining(self) -> bytes:
-        return self.data[self.offset:]
+        return self.data[self.offset :]
 
 
 def _read_exact(sock: socket.socket, size: int) -> bytes:
@@ -173,7 +176,13 @@ class RpcClient:
         self.sock.close()
 
     def call(
-        self, program: int, version: int, procedure: int, arguments: bytes, *, io_timeout_ms: int | None = None
+        self,
+        program: int,
+        version: int,
+        procedure: int,
+        arguments: bytes,
+        *,
+        io_timeout_ms: int | None = None,
     ) -> bytes:
         if io_timeout_ms is None:
             return self._call(program, version, procedure, arguments)
@@ -185,10 +194,14 @@ class RpcClient:
         finally:
             self.sock.settimeout(original)
 
-    def _call(self, program: int, version: int, procedure: int, arguments: bytes) -> bytes:
+    def _call(
+        self, program: int, version: int, procedure: int, arguments: bytes
+    ) -> bytes:
         return self.receive(self.submit(program, version, procedure, arguments))
 
-    def submit(self, program: int, version: int, procedure: int, arguments: bytes) -> int:
+    def submit(
+        self, program: int, version: int, procedure: int, arguments: bytes
+    ) -> int:
         xid = self._next_xid
         self._next_xid = (xid + 1) & 0xFFFFFFFF
         message = XdrWriter()
@@ -209,7 +222,11 @@ class RpcClient:
         self.last_xid = xid
         if logger.isEnabledFor(logging.DEBUG):
             program_name, procedures = _RPC_NAMES.get(program, ("Unknown program", {}))
-            procedure_name = "NULL" if procedure == 0 else procedures.get(procedure, "Unknown procedure")
+            procedure_name = (
+                "NULL"
+                if procedure == 0
+                else procedures.get(procedure, "Unknown procedure")
+            )
             logger.debug(
                 f"RPC TX {program_name} {procedure_name} ({len(arguments)} bytes): {arguments.hex()}"
             )
@@ -234,22 +251,30 @@ class RpcClient:
         return reader.remaining()
 
     @classmethod
-    def connect_via_portmap(cls, host: str, program: int, version: int, timeout: float) -> "RpcClient":
+    def connect_via_portmap(
+        cls, host: str, program: int, version: int, timeout: float
+    ) -> "RpcClient":
         with cls.connect(host, PORTMAP_PORT, timeout) as portmap:
             args = XdrWriter()
             args.uint(program)
             args.uint(version)
             args.uint(6)  # IPPROTO_TCP
             args.uint(0)
-            response = XdrReader(portmap.call(PORTMAP_PROGRAM, PORTMAP_VERSION, PORTMAP_GETPORT, bytes(args.data)))
+            response = XdrReader(
+                portmap.call(
+                    PORTMAP_PROGRAM, PORTMAP_VERSION, PORTMAP_GETPORT, bytes(args.data)
+                )
+            )
             port = response.uint()
         if port == 0:
-            raise RpcError(f"Portmapper has no TCP port for program {program:#x} version {version}")
+            raise RpcError(
+                f"Portmapper has no TCP port for program {program:#x} version {version}"
+            )
         if port > 65535:
             raise RpcError(f"Portmapper returned invalid TCP port {port}")
         return cls.connect(host, port, timeout)
 
-    def __enter__(self) -> "RpcClient":
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, exc_type, exc_value, traceback) -> None:
@@ -265,19 +290,35 @@ class Link:
 
 class Vxi11Core:
     def __init__(self, host: str, timeout: float):
-        self.rpc = RpcClient.connect_via_portmap(host, VXI11_CORE_PROGRAM, VXI11_CORE_VERSION, timeout)
+        self.rpc = RpcClient.connect_via_portmap(
+            host, VXI11_CORE_PROGRAM, VXI11_CORE_VERSION, timeout
+        )
 
     def close(self) -> None:
         self.rpc.close()
 
-    def create_link(self, device: str, client_id: int = 1, *, lock: bool = False, lock_timeout_ms: int = 0) -> Link:
+    def create_link(
+        self,
+        device: str,
+        client_id: int = 1,
+        *,
+        lock: bool = False,
+        lock_timeout_ms: int = 0,
+    ) -> Link:
         args = XdrWriter()
         args.int(client_id)
         args.boolean(lock)
         args.uint(lock_timeout_ms)
         args.string(device)
-        response = XdrReader(self.rpc.call(VXI11_CORE_PROGRAM, VXI11_CORE_VERSION, VXI11_CREATE_LINK, bytes(args.data),
-                                           io_timeout_ms=lock_timeout_ms))
+        response = XdrReader(
+            self.rpc.call(
+                VXI11_CORE_PROGRAM,
+                VXI11_CORE_VERSION,
+                VXI11_CREATE_LINK,
+                bytes(args.data),
+                io_timeout_ms=lock_timeout_ms,
+            )
+        )
         error = response.int()
         lid = response.int()
         abort_port = response.uint()
@@ -291,7 +332,14 @@ class Vxi11Core:
     def destroy_link(self, lid: int) -> int:
         args = XdrWriter()
         args.int(lid)
-        response = XdrReader(self.rpc.call(VXI11_CORE_PROGRAM, VXI11_CORE_VERSION, VXI11_DESTROY_LINK, bytes(args.data)))
+        response = XdrReader(
+            self.rpc.call(
+                VXI11_CORE_PROGRAM,
+                VXI11_CORE_VERSION,
+                VXI11_DESTROY_LINK,
+                bytes(args.data),
+            )
+        )
         error = response.int()
         if response.remaining():
             raise RpcError("Unexpected trailing data in destroy_link response")
@@ -303,7 +351,9 @@ class Vxi11Core:
         data: bytes,
         end: bool,
         io_timeout_ms: int = DEFAULT_TIMEOUT_MS,
-        *, waitlock: bool = False, lock_timeout_ms: int = DEFAULT_TIMEOUT_MS,
+        *,
+        waitlock: bool = False,
+        lock_timeout_ms: int = DEFAULT_TIMEOUT_MS,
     ) -> tuple[int, int]:
         args = XdrWriter()
         args.int(lid)
@@ -313,7 +363,10 @@ class Vxi11Core:
         args.opaque(data)
         response = XdrReader(
             self.rpc.call(
-                VXI11_CORE_PROGRAM, VXI11_CORE_VERSION, VXI11_DEVICE_WRITE, bytes(args.data),
+                VXI11_CORE_PROGRAM,
+                VXI11_CORE_VERSION,
+                VXI11_DEVICE_WRITE,
+                bytes(args.data),
                 io_timeout_ms=io_timeout_ms + (lock_timeout_ms if waitlock else 0),
             )
         )
@@ -329,7 +382,9 @@ class Vxi11Core:
         request_size: int,
         term_char: int | None = None,
         io_timeout_ms: int = DEFAULT_TIMEOUT_MS,
-        *, waitlock: bool = False, lock_timeout_ms: int = DEFAULT_TIMEOUT_MS,
+        *,
+        waitlock: bool = False,
+        lock_timeout_ms: int = DEFAULT_TIMEOUT_MS,
     ) -> tuple[int, int, bytes]:
         args = XdrWriter()
         args.int(lid)
@@ -342,10 +397,15 @@ class Vxi11Core:
         elif 0 <= term_char <= 255:
             args.int(term_char if term_char < 128 else term_char - 256)
         else:
-            raise ValueError(f"VXI-11 termination character is not an octet: {term_char}")
+            raise ValueError(
+                f"VXI-11 termination character is not an octet: {term_char}"
+            )
         response = XdrReader(
             self.rpc.call(
-                VXI11_CORE_PROGRAM, VXI11_CORE_VERSION, VXI11_DEVICE_READ, bytes(args.data),
+                VXI11_CORE_PROGRAM,
+                VXI11_CORE_VERSION,
+                VXI11_DEVICE_READ,
+                bytes(args.data),
                 io_timeout_ms=io_timeout_ms + (lock_timeout_ms if waitlock else 0),
             )
         )
@@ -377,36 +437,82 @@ class Vxi11Core:
         args.boolean(network_order)
         args.int(data_size)
         args.opaque(data_in)
-        response = XdrReader(self.rpc.call(VXI11_CORE_PROGRAM, VXI11_CORE_VERSION, VXI11_DOCMD, bytes(args.data),
-                                           io_timeout_ms=io_timeout_ms + (lock_timeout_ms if waitlock else 0)))
+        response = XdrReader(
+            self.rpc.call(
+                VXI11_CORE_PROGRAM,
+                VXI11_CORE_VERSION,
+                VXI11_DOCMD,
+                bytes(args.data),
+                io_timeout_ms=io_timeout_ms + (lock_timeout_ms if waitlock else 0),
+            )
+        )
         error = response.int()
         data_out = response.opaque()
         if response.remaining():
             raise RpcError("Unexpected trailing data in device_docmd response")
         return error, data_out
 
-    def _error_call(self, proc: int, args: bytes, timeout_ms: int = DEFAULT_TIMEOUT_MS) -> int:
-        return decode_error(self.rpc.call(VXI11_CORE_PROGRAM, VXI11_CORE_VERSION, proc, args, io_timeout_ms=timeout_ms))
+    def _error_call(
+        self, proc: int, args: bytes, timeout_ms: int = DEFAULT_TIMEOUT_MS
+    ) -> int:
+        return decode_error(
+            self.rpc.call(
+                VXI11_CORE_PROGRAM,
+                VXI11_CORE_VERSION,
+                proc,
+                args,
+                io_timeout_ms=timeout_ms,
+            )
+        )
 
-    def generic(self, lid: int, procedure: int, *, waitlock: bool = False, lock_timeout_ms: int = 0,
-                io_timeout_ms: int = DEFAULT_TIMEOUT_MS) -> int:
+    def generic(
+        self,
+        lid: int,
+        procedure: int,
+        *,
+        waitlock: bool = False,
+        lock_timeout_ms: int = 0,
+        io_timeout_ms: int = DEFAULT_TIMEOUT_MS,
+    ) -> int:
         if procedure not in (14, 15, 16, 17):
             raise ValueError(f"Not a generic control procedure: {procedure}")
-        return self._error_call(procedure, struct.pack(">iiII", lid, int(waitlock), lock_timeout_ms, io_timeout_ms),
-                                io_timeout_ms + lock_timeout_ms)
+        return self._error_call(
+            procedure,
+            struct.pack(">iiII", lid, int(waitlock), lock_timeout_ms, io_timeout_ms),
+            io_timeout_ms + lock_timeout_ms,
+        )
 
-    def readstb(self, lid: int, *, waitlock: bool = False, lock_timeout_ms: int = 0,
-                io_timeout_ms: int = DEFAULT_TIMEOUT_MS) -> tuple[int, int]:
+    def readstb(
+        self,
+        lid: int,
+        *,
+        waitlock: bool = False,
+        lock_timeout_ms: int = 0,
+        io_timeout_ms: int = DEFAULT_TIMEOUT_MS,
+    ) -> tuple[int, int]:
         args = struct.pack(">iiII", lid, int(waitlock), lock_timeout_ms, io_timeout_ms)
-        response = XdrReader(self.rpc.call(VXI11_CORE_PROGRAM, VXI11_CORE_VERSION, 13, args,
-                                           io_timeout_ms=io_timeout_ms + lock_timeout_ms))
+        response = XdrReader(
+            self.rpc.call(
+                VXI11_CORE_PROGRAM,
+                VXI11_CORE_VERSION,
+                13,
+                args,
+                io_timeout_ms=io_timeout_ms + lock_timeout_ms,
+            )
+        )
         error, stb = response.int(), response.uint()
         if response.remaining() or stb > 255:
             raise RpcError("Invalid device_readstb response")
         return error, stb
 
-    def lock(self, lid: int, *, waitlock: bool = False, lock_timeout_ms: int = 0) -> int:
-        return self._error_call(18, struct.pack(">iiI", lid, int(waitlock), lock_timeout_ms), lock_timeout_ms)
+    def lock(
+        self, lid: int, *, waitlock: bool = False, lock_timeout_ms: int = 0
+    ) -> int:
+        return self._error_call(
+            18,
+            struct.pack(">iiI", lid, int(waitlock), lock_timeout_ms),
+            lock_timeout_ms,
+        )
 
     def unlock(self, lid: int) -> int:
         return self._error_call(19, struct.pack(">i", lid))
@@ -420,9 +526,18 @@ class Vxi11Core:
         args.opaque(handle)
         return self._error_call(20, bytes(args.data))
 
-    def create_intr_chan(self, host: str, port: int, *, family: int = 0, program: int = 0x0607B1,
-                         version: int = 1) -> int:
-        args = socket.inet_pton(socket.AF_INET, host) + struct.pack(">IIII", port, program, version, family)
+    def create_intr_chan(
+        self,
+        host: str,
+        port: int,
+        *,
+        family: int = 0,
+        program: int = 0x0607B1,
+        version: int = 1,
+    ) -> int:
+        args = socket.inet_pton(socket.AF_INET, host) + struct.pack(
+            ">IIII", port, program, version, family
+        )
         return self._error_call(25, args)
 
     def destroy_intr_chan(self) -> int:
@@ -435,7 +550,9 @@ def decode_error(reply: bytes) -> int:
     return struct.unpack(">i", reply)[0]
 
 
-def expect_docmd(core: Vxi11Core, lid: int, command: int, value: bytes, data_size: int) -> bytes:
+def expect_docmd(
+    core: Vxi11Core, lid: int, command: int, value: bytes, data_size: int
+) -> bytes:
     error, data_out = core.docmd(lid, command, value, data_size)
     if error:
         raise Vxi11Error(f"device_docmd({command:#x})", error)
@@ -445,20 +562,28 @@ def expect_docmd(core: Vxi11Core, lid: int, command: int, value: bytes, data_siz
 def bus_status(core: Vxi11Core, lid: int, selector: int) -> int:
     response = expect_docmd(core, lid, DOCMD_BUS_STATUS, struct.pack(">H", selector), 2)
     if len(response) != 2:
-        raise AssertionError(f"Bus Status selector {selector} returned {len(response)} bytes")
+        raise AssertionError(
+            f"Bus Status selector {selector} returned {len(response)} bytes"
+        )
     return struct.unpack(">H", response)[0]
 
 
 def send_interface_commands(core: Vxi11Core, lid: int, commands: bytes) -> None:
     response = expect_docmd(core, lid, DOCMD_SEND_COMMAND, commands, 1)
     if response != commands:
-        raise AssertionError(f"Send Command echo mismatch: expected {commands!r}, got {response!r}")
+        raise AssertionError(
+            f"Send Command echo mismatch: expected {commands!r}, got {response!r}"
+        )
 
 
 def write_all(core: Vxi11Core, lid: int, data: bytes, end: bool) -> None:
-    error, size = core.device_write(lid, data, end=end, io_timeout_ms=_transfer_timeout_ms(len(data)))
+    error, size = core.device_write(
+        lid, data, end=end, io_timeout_ms=_transfer_timeout_ms(len(data))
+    )
     if error or size != len(data):
-        raise AssertionError(f"device_write expected {len(data)} bytes, got error {error}, size {size}")
+        raise AssertionError(
+            f"device_write expected {len(data)} bytes, got error {error}, size {size}"
+        )
 
 
 def _transfer_timeout_ms(size: int) -> int:
@@ -467,16 +592,24 @@ def _transfer_timeout_ms(size: int) -> int:
 
 
 def expect_read(
-    core: Vxi11Core, lid: int, request_size: int, expected: bytes, expected_reason: int, term_char: int | None = None
+    core: Vxi11Core,
+    lid: int,
+    request_size: int,
+    expected: bytes,
+    expected_reason: int,
+    term_char: int | None = None,
 ) -> bool:
     """Check bytes and exact reasons across RPCs; return whether a server buffer filled."""
     offset = 0
     while True:
         remaining = request_size - offset
         error, reason, data = core.device_read(
-            lid, remaining, term_char=term_char, io_timeout_ms=_transfer_timeout_ms(remaining)
+            lid,
+            remaining,
+            term_char=term_char,
+            io_timeout_ms=_transfer_timeout_ms(remaining),
         )
-        wanted = expected[offset:offset + len(data)]
+        wanted = expected[offset : offset + len(data)]
         if error or len(data) > remaining or data != wanted:
             raise AssertionError(
                 f"device_read({remaining}) at offset {offset}: error {error}, {len(data)} bytes; "
@@ -487,8 +620,12 @@ def expect_read(
             return offset > len(data)
         # VXI-11 B.6.23: reason 0 alone permits a short, buffer-limited reply.
         # It cannot hide a count, matching character or the fixture's final EOI.
-        if reason or not data or offset >= len(expected) or offset >= request_size or (
-            term_char is not None and term_char in data
+        if (
+            reason
+            or not data
+            or offset >= len(expected)
+            or offset >= request_size
+            or (term_char is not None and term_char in data)
         ):
             raise AssertionError(
                 f"device_read stopped at {offset}/{len(expected)} bytes with reason {reason:#x}; "
@@ -497,13 +634,15 @@ def expect_read(
 
 
 def fixture_count(core: Vxi11Core, lid: int, query: bytes = b"HOLDCMD?\n") -> int:
-    """Read a fixture counter; old firmware without the fault-injection commands leaves the test INCOMPLETE."""
+    """Read a fixture counter or setting; old firmware without the query leaves the test INCOMPLETE."""
     write_all(core, lid, query, end=True)
     error, _, data = core.device_read(lid, 64, term_char=10, io_timeout_ms=1000)
     if error or not data.strip().isdigit():
         write_all(core, lid, b"*CLS\n", end=True)
-        raise IncompleteTest(f"fixture did not answer {query.strip().decode()} (error {error}, {data!r}); reflash it "
-                             "with firmware that supports HOLDCMD and OFFBUS")
+        raise IncompleteTest(
+            f"fixture did not answer {query.strip().decode()} (error {error}, {data!r}); reflash it "
+            "with the current firmware"
+        )
     return int(data)
 
 
@@ -516,7 +655,9 @@ def fixture_id(address: str) -> bytes:
 def require_fixture(core: Vxi11Core, lid: int, address: str) -> None:
     """Confirm an IEEE-488 address is running this repository's fixture firmware."""
     for data in (b"EOS\n", b"*IDN?\n"):
-        error, size = core.device_write(lid, data, end=True, io_timeout_ms=_transfer_timeout_ms(len(data)))
+        error, size = core.device_write(
+            lid, data, end=True, io_timeout_ms=_transfer_timeout_ms(len(data))
+        )
         if error == 15:
             raise IncompleteTest(
                 f"{address}: fixture did not acknowledge preflight; connect an ieee488_device firmware fixture"
@@ -524,7 +665,9 @@ def require_fixture(core: Vxi11Core, lid: int, address: str) -> None:
         if error:
             raise Vxi11Error("write fixture preflight", error)
         if size != len(data):
-            raise AssertionError(f"{address}: fixture preflight wrote {size}/{len(data)} bytes")
+            raise AssertionError(
+                f"{address}: fixture preflight wrote {size}/{len(data)} bytes"
+            )
     error, reason, data = core.device_read(lid, 256, io_timeout_ms=DEFAULT_TIMEOUT_MS)
     if error == 15:
         raise IncompleteTest(
@@ -538,4 +681,6 @@ def require_fixture(core: Vxi11Core, lid: int, address: str) -> None:
             f"{address}: expected ieee488_device firmware fixture identity {expected!r}, got {data!r}"
         )
     if reason != READ_END:
-        raise AssertionError(f"{address}: fixture identity ended with reason {reason:#x}, expected {READ_END:#x}")
+        raise AssertionError(
+            f"{address}: fixture identity ended with reason {reason:#x}, expected {READ_END:#x}"
+        )
