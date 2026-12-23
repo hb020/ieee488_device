@@ -1,3 +1,4 @@
+import csv
 import json
 import shutil
 import subprocess
@@ -582,6 +583,76 @@ class GpibDecodeTests(unittest.TestCase):
         self.assertEqual(result.polls(), [((5, None), 0x50)])
         # Frames take 5 µs after 1 µs idle: DAV of byte 6 (the status byte) runs from 32 to 34 µs, samples 640-680.
         self.assertEqual((result.raw[6].start, result.raw[6].end), (640, 680))
+
+    @unittest.skipUnless(
+        shutil.which("sigrok-cli") and shutil.which("bash"),
+        "requires Bash and sigrok-cli on PATH",
+    )
+    def test_csv_export_separates_commands_data_and_eoi(self):
+        exporter = Path(__file__).resolve().parents[1] / "decode_vcd.sh"
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "bus.vcd"
+            handshake_vcd(
+                path,
+                [
+                    (True, False, 0x25),
+                    (False, False, ord(",")),
+                    (False, True, ord('"')),
+                    (True, False, 0x3F),
+                ],
+            )
+            output = path.with_suffix(".csv")
+            output.write_text("stale CSV\n")
+            subprocess.run(
+                ["bash", exporter, path],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                timeout=30,
+            )
+            with output.open(newline="") as stream:
+                rows = list(csv.reader(stream, strict=True))
+
+        self.assertEqual(rows[0], ["start_s", "end_s", "command", "data", "eoi"])
+        self.assertEqual(
+            [
+                (float(start), float(end), command, data, eoi)
+                for start, end, command, data, eoi in rows[1:]
+            ],
+            [
+                (2e-6, 4e-6, "Listen 5", "", "0"),
+                (7e-6, 9e-6, "", ",", "0"),
+                (12e-6, 14e-6, "", '"', "1"),
+                (17e-6, 19e-6, "Unlisten", "", "0"),
+            ],
+        )
+
+    @unittest.skipUnless(shutil.which("bash"), "requires Bash")
+    def test_failed_csv_export_preserves_existing_output(self):
+        exporter = Path(__file__).resolve().parents[1] / "decode_vcd.sh"
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "bus.vcd"
+            handshake_vcd(path, [(True, False, 0x25)])
+            output = path.with_suffix(".csv")
+            output.write_text("previous CSV\n")
+
+            result = subprocess.run(
+                [
+                    "bash",
+                    "-c",
+                    'sigrok-cli() { return 1; }; source "$0"',
+                    exporter,
+                    path,
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("could not export decoded annotations", result.stderr)
+            self.assertEqual(output.read_text(), "previous CSV\n")
+            self.assertCountEqual(path.parent.iterdir(), [path, output])
 
 
 class DecodedBenchTests(unittest.TestCase):

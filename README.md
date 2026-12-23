@@ -682,6 +682,25 @@ whether it found it. sigrok-cli is optional: without it, captures are still
 saved, and the checks below stay `INCOMPLETE` until a reviewed
 `--gateway-evidence` entry covers them.
 
+To export the decoded annotations from a `visatest` capture, run this from the
+repository root:
+
+```sh
+tests/decode_vcd.sh tests/logs/test-01-01-Basic-example.vcd
+```
+
+The script uses `sigrok-cli` on the PATH and writes
+`tests/logs/test-01-01-Basic-example.csv`: the same directory and base name as
+the input, with a `.csv` extension. An existing CSV is replaced only after a
+successful decode.
+The columns are `start_s,end_s,command,data,eoi`, with one row per completed
+GPIB byte. Times are in seconds from the start of the capture. `command` holds
+the decoded text for an ATN byte; `data` holds it for a data byte. The other
+column is empty. If sigrok has no decoded text for a byte, the script shows it
+in hex (`0xNN`). `eoi` is `1` if a decoded EOI span covers the start of the
+byte and `0` otherwise. A capture with no completed bytes produces only the
+CSV header.
+
 The suite decodes only cases with automated bus checks, after the case's
 capture is saved. These checks are:
 
